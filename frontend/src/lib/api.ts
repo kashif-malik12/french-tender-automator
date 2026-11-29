@@ -111,6 +111,16 @@ export interface TenderWorkspace {
     action: string;
   }>;
   memoire_sections: MemoireSection[];
+  response_workflow?: {
+    decision?: string; decision_notes?: string; eligibility?: string; requirements_reviewed?: boolean;
+    evidence?: Array<{file:string; role:string; excerpt:string}>;
+    admin_draft?: string; drafts_approved?: boolean; approved_deadline?: string;
+    pricing?: {labour:string; overhead:string; other:string; margin:string; cost:string; price:string; profit:string};
+    price_approved?: boolean; portal_url?: string;
+    generated_items?: Record<string,"technical"|"administrative">;
+    documents?: Array<{id:string; filename:string; kind:string; requirement_id:string}>;
+    submission?: {reference:string; submitted_at:string}; outcome?: string;
+  };
   last_export_path?: string | null;
   created_at: string;
   updated_at: string;
@@ -164,14 +174,14 @@ export async function apiFetch<T>(
   return res.json() as Promise<T>;
 }
 
-export async function apiDownloadBlob(path: string): Promise<Blob> {
+export async function apiDownloadBlob(path: string, method: "POST" | "GET" = "POST"): Promise<Blob> {
   const token = getStoredToken();
   const headers = new Headers();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
   const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
+    method,
     headers,
   });
   if (!res.ok) {

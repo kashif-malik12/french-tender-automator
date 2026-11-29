@@ -171,15 +171,20 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[Path]:
     extracted: list[Path] = []
     dest_resolved = dest_dir.resolve()
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.infolist():
+        members = zf.infolist()
+        if len(members) > 500 or sum(m.file_size for m in members) > 150 * 1024 * 1024:
+            raise ValueError("DCE archive exceeds extraction limits.")
+        seen = set()
+        for member in members:
             if member.is_dir():
                 continue
             member_name = Path(member.filename).name
             if not member_name or member_name.startswith(".") or "__MACOSX" in member.filename:
                 continue
             target_path = (dest_resolved / member.filename).resolve()
-            if not str(target_path).startswith(str(dest_resolved)):
+            if not target_path.is_relative_to(dest_resolved) or target_path in seen:
                 raise ValueError(f"Unsafe zip entry detected: {member.filename}")
+            seen.add(target_path)
             target_path.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(member, "r") as src, open(target_path, "wb") as dst:
                 dst.write(src.read())

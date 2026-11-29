@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.api.routes import response_workflow
+
 import logging
 
 from fastapi import FastAPI, HTTPException, status
@@ -64,3 +66,4 @@ app.include_router(tenders.router, prefix="/api")
 app.include_router(knowledge_base.router, prefix="/api")
 app.include_router(dce_upload.router, prefix="/api")
 app.include_router(export.router, prefix="/api")
+app.include_router(response_workflow.router, prefix="/api")

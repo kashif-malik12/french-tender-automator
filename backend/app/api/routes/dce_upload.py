@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +39,13 @@ def create_workspace(
     title = payload.title
 
     if payload.tender_notice_id:
-        notice = db.get(TenderNotice, payload.tender_notice_id)
+        notice = db.scalar(select(TenderNotice).where(TenderNotice.id == payload.tender_notice_id).with_for_update())
+        if not notice:
+            raise HTTPException(404, "Tender not found.")
+        existing = db.scalar(select(TenderWorkspace).where(TenderWorkspace.tender_notice_id == notice.id)
+                             .order_by(TenderWorkspace.updated_at.desc()).limit(1))
+        if existing:
+            return existing
         if notice:
             buyer_name = buyer_name or notice.buyer_name
             reference_code = reference_code or notice.boamp_id
@@ -74,6 +82,11 @@ def update_workspace(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    if (ws.response_workflow or {}).get("submission"):
+        raise HTTPException(409, "This response was submitted.")
+    if payload.memoire_sections is not None and payload.memoire_sections != ws.memoire_sections:
+        ws.response_workflow = {**(ws.response_workflow or {}), "drafts_approved": False}
+
     if payload.title is not None:
         ws.title = payload.title[:512]
     if payload.buyer_name is not None:
@@ -81,6 +94,10 @@ def update_workspace(
     if payload.reference_code is not None:
         ws.reference_code = payload.reference_code[:128]
     if payload.compliance_checklist is not None:
+        old_scope = [{k: v for k, v in item.items() if k != "checked"} for item in ws.compliance_checklist]
+        new_scope = [{k: v for k, v in item.items() if k != "checked"} for item in payload.compliance_checklist]
+        if new_scope != old_scope:
+            ws.response_workflow = {**(ws.response_workflow or {}), "requirements_reviewed": False}
         ws.compliance_checklist = payload.compliance_checklist
     if payload.memoire_sections is not None:
         ws.memoire_sections = payload.memoire_sections
@@ -100,6 +117,11 @@ async def upload_dce_archive(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    if (ws.response_workflow or {}).get("submission"):
+        raise HTTPException(409, "This response was submitted.")
+    if not files or len(files) > 20:
+        raise HTTPException(400, "Upload between 1 and 20 files.")
+    remaining = 50 * 1024 * 1024
     settings = get_settings()
     ws_dir = settings.dce_dir / f"ws_{ws.id}"
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -108,14 +130,27 @@ async def upload_dce_archive(
     for upload in files:
         safe_name = Path(upload.filename or "dce_file").name
         dest = ws_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-        dest.write_bytes(await upload.read())
+        raw = await upload.read(remaining + 1)
+        if len(raw) > remaining:
+            raise HTTPException(413, "Total DCE upload exceeds 50 MiB.")
+        remaining -= len(raw)
+        dest.write_bytes(raw)
         saved_paths.append(dest)
 
     try:
+        expanded = 0
+        for path in saved_paths:
+            if path.suffix.lower() == ".zip":
+                with zipfile.ZipFile(path) as archive:
+                    expanded += sum(item.file_size for item in archive.infolist())
+        if expanded > 150 * 1024 * 1024:
+            raise ValueError("Combined ZIP expansion exceeds 150 MiB.")
         parsed_docs = process_uploaded_dce_files(saved_paths, ws_dir)
-    except ValueError as exc:
+    except (ValueError, zipfile.BadZipFile) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if not any(doc.text.strip() for doc in parsed_docs):
+        raise HTTPException(422, "The DCE has no readable text. Upload a text-readable version.")
     profile = get_or_create_company_profile(db)
     rag = RagEngine()
     rag.index_dce_documents(db, ws, parsed_docs)
@@ -144,25 +179,35 @@ async def upload_dce_archive(
     ws.compliance_checklist = analysis.get("compliance_checklist", [])
     ws.flagged_financial_legal = analysis.get("flagged_financial_legal", [])
 
-    # Generate initial RAG-grounded drafts for each section in proposed_outline
-    sections: list[dict[str, Any]] = []
-    for item in analysis.get("proposed_outline", []):
-        sec_title = item.get("title", "Section")
-        cctp_req = item.get("cctp_requirement", "")
-        rag_hits = rag.retrieve_knowledge_chunks(db, f"{sec_title} {cctp_req}", top_k=4)
-        draft_res = analyzer.draft_memoire_section(sec_title, cctp_req, profile, rag_hits)
-        sections.append(
-            {
-                "id": item.get("id") or uuid.uuid4().hex[:8],
-                "title": sec_title,
-                "cctp_requirement": cctp_req,
-                "weight_hint": item.get("weight_hint", ""),
-                "draft_markdown": draft_res["draft_markdown"],
-                "citations": draft_res["citations"],
-            }
-        )
-
-    ws.memoire_sections = sections
+    # Preserve edited sections. A new DCE requires a fresh decision and validation.
+    previous = ws.response_workflow or {}
+    snippets = []
+    pattern = re.compile(r"obligatoire|must|mandatory|shall|deadline|date limite|certificat|références|turnover|assurance|insurance|submission", re.I)
+    for doc in parsed_docs:
+        for line in doc.text.splitlines():
+            if len(snippets) >= 24:
+                break
+            if pattern.search(line):
+                snippets.append({"file": doc.filename, "role": doc.role, "excerpt": line.strip()[:350]})
+    checklist = []
+    for item in ws.compliance_checklist:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or "DCE")
+        checklist.append({**item, "id": str(item.get("id") or uuid.uuid4().hex), "source": source,
+                          "checked": False, "human_review_required": True})
+    ws.compliance_checklist = checklist
+    ws.response_workflow = {
+        "recommendation": "REVIEW",
+        "portal_url": previous.get("portal_url"),
+        "evidence": snippets,
+        "outline": analysis.get("proposed_outline") or [],
+        "admin_draft": previous.get("admin_draft", ""),
+        "pricing": previous.get("pricing"),
+        "drafts_approved": False,
+        "requirements_reviewed": False,
+        "documents": [{**doc, "requirement_id": ""} for doc in previous.get("documents", [])],
+    }
     db.commit()
     db.refresh(ws)
     return ws
@@ -178,6 +223,8 @@ def regenerate_section_draft(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    if (ws.response_workflow or {}).get("submission"):
+        raise HTTPException(409, "This response was submitted.")
     profile = get_or_create_company_profile(db)
     rag = RagEngine()
     analyzer = LlmAnalyzer()
@@ -206,6 +253,7 @@ def regenerate_section_draft(
     if not found:
         raise HTTPException(status_code=404, detail="Section not found")
 
+    ws.response_workflow = {**(ws.response_workflow or {}), "drafts_approved": False}
     ws.memoire_sections = updated_sections
     db.commit()
     db.refresh(ws)

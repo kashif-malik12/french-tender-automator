@@ -133,6 +133,7 @@ class WorkspaceOut(BaseModel):
     compliance_checklist: list[dict[str, Any]]
     flagged_financial_legal: list[dict[str, Any]]
     memoire_sections: list[dict[str, Any]]
+    response_workflow: dict[str, Any] = Field(default_factory=dict)
     last_export_path: str | None
     created_at: datetime
     updated_at: datetime
