@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { apiFetch, type CompanyProfile, type TenderNotice } from "@/lib/api";
-import { getCpvLabel, UI_TEXT, type Lang } from "@/lib/i18n";
+import { getCpvLabel, SERVICE_CPV_CODES, UI_TEXT, type Lang } from "@/lib/i18n";
 import { GoNoGoCard } from "./GoNoGoCard";
 
 interface Props {
@@ -29,6 +29,7 @@ export function VeilleFeed({ lang, onOpenWorkspaceForTender }: Props) {
   const [tenders, setTenders] = useState<TenderNotice[]>([]);
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
   const [deptsInput, setDeptsInput] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
   const [cpvInput, setCpvInput] = useState("");
   const [kwInput, setKwInput] = useState("");
   const [triageFilter, setTriageFilter] = useState<TriageFilter>("UNSEEN");
@@ -41,13 +42,13 @@ export function VeilleFeed({ lang, onOpenWorkspaceForTender }: Props) {
   const [savingProfile, setSavingProfile] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  async function loadAll(overrideRegion?: RegionFilter, overrideMinScore?: number) {
+  async function loadAll(overrideRegion?: RegionFilter, overrideMinScore?: number, history = showHistory) {
     const activeRegion = overrideRegion ?? regionFilter;
-    const params = new URLSearchParams({ limit: "300", only_relevant: "true", only_open: "true" });
+    const params = new URLSearchParams({ limit: history ? "500" : "300", only_relevant: String(!history), only_open: String(!history), include_archived: String(history) });
     if (activeRegion !== "ALL") {
       params.set("region", activeRegion);
     }
-    if (overrideMinScore !== undefined) {
+    if (overrideMinScore !== undefined && !history) {
       params.set("min_score", String(overrideMinScore));
     }
 
@@ -365,6 +366,11 @@ export function VeilleFeed({ lang, onOpenWorkspaceForTender }: Props) {
                   onChange={(e) => setCpvInput(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
                 />
+                <button type="button" className="mt-2 text-xs font-semibold text-blue-800 underline"
+                  onClick={() => setCpvInput([...new Set([...cpvInput.split(",").map(code => code.trim()).filter(Boolean), ...SERVICE_CPV_CODES])].join(", "))}>
+                  {lang === "fr" ? "Ajouter les 8 CPV de services Tradister" : "Add the 8 Tradister service CPVs"}
+                </button>
+                <p className="mt-1 text-xs text-slate-500">{lang === "fr" ? "Vérifiez la liste puis enregistrez les critères." : "Review the list, then save the criteria."}</p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {cpvInput
                     .split(",")
@@ -509,6 +515,17 @@ export function VeilleFeed({ lang, onOpenWorkspaceForTender }: Props) {
           </div>
         </div>
       </div>
+
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={showHistory} onChange={async event => {
+          const next = event.target.checked;
+          setShowHistory(next);
+          setCurrentPage(1);
+          try { await loadAll(regionFilter, minScoreFilter, next); }
+          catch (error) { setShowHistory(!next); setMessage(String(error)); }
+        }}/>
+        {lang === "fr" ? "Inclure les avis hors cible, clos et archivés" : "Include out-of-scope, closed and archived notices"}
+      </label>
 
       {/* Triage / Screening Tabs (Unseen / Favorites / Seen / All) */}
       <div className="flex flex-wrap items-center justify-between gap-3">

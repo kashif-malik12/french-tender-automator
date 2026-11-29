@@ -12,7 +12,15 @@ from app.services.dce_parser import ParsedDocument
 
 logger = logging.getLogger(__name__)
 
+from app.services.cpv_targeting import (
+    notice_scope, normalize, service_context, specific_matches, useful_keywords,
+)
+
+
 EXCLUDED_CRITERIA_TRACKING: tuple[str, ...] = (
+    "Codes CPV larges utilisés pour la découverte. Vérifier le périmètre de service.",
+    "Maintenance applicative spécialisée sans service cible autonome : hors cible.",
+    "Montant EUR au-dessus du plafond direct : examiner partenaires ou lots indépendants.",
     "CPV 30200000 (matériel informatique / fourniture sans infogérance)",
     "Mots-clés retirés : Entra (remplacé par Entra ID), MAPA (trop générique)",
     "Exclus sauf service IT/MSP fort : matériel informatique, matériels informatiques, équipements informatiques",
@@ -152,16 +160,10 @@ class LlmAnalyzer:
         if profile is None:
             return True
 
-        title_lower = str(tender.get('title', '') or '').lower()
-        text_blob = f"{title_lower} {tender.get('description', '')}".lower()
-        cpvs = [re.sub(r"\D", "", str(c)) for c in (tender.get("cpv_codes") or [])]
-
-        # Strict CPV filter for IT software/services/support (72*, 48*, 50312* computer repair)
-        it_cpv_match = any(
-            c.startswith(("72", "48", "50312"))
-            for c in cpvs
-            if len(c) >= 2
-        )
+        if notice_scope(tender):
+            return False
+        title_lower = normalize(tender.get("title"))
+        text_blob = title_lower + " " + normalize(tender.get("description"))
         hard_non_it_titles = (
             "ascenseur",
             "élévateur",
@@ -223,90 +225,22 @@ class LlmAnalyzer:
             "accompagnement social",
             "offre aérienne",
         )
-        strong_it_title = any(
-            w in title_lower
-            for w in (
-                "infogérance",
-                "infogerance",
-                "service desk",
-                "support n1",
-                "finops",
-                "intelligence artificielle",
-                "chatbot",
-                "llm",
-                "informatique",
-                "helpdesk",
-                "help desk",
-                "support utilisateur",
-                "support it",
-                "assistance informatique",
-                "microsoft 365",
-                "m365",
-                "cloud",
-                "cybersécurité",
-                "cybersecurite",
-                "logiciel",
-                "poste de travail",
-                "postes de travail",
-                "téléphonie",
-                "visioconférence",
-                "système d'information",
-                "systeme d'information",
-            )
-        )
-        if any(noise in text_blob for noise in hard_non_it_titles) and not (it_cpv_match and strong_it_title):
+        if any(normalize(noise) in title_lower for noise in hard_non_it_titles) and not service_context(title_lower):
             return False
-        matched_kws = [
-            kw for kw in (profile.target_keywords or [])
-            if (re.search(rf"\b{re.escape(kw.lower())}\b", text_blob) if len(kw.strip()) <= 5 else kw.lower() in text_blob)
-        ]
-        it_fallback_terms = (
-            "informatique",
-            "logiciel",
-            "microsoft 365",
-            "m365",
-            "entra id",
-            "intune",
-            "cloud",
-            "infogérance",
-            "infogerance",
-            "cybersécurité",
-            "cybersecurity",
-            "software",
-            "managed service",
-            "helpdesk",
-            "support it",
-            "support utilisateur",
-            "assistance utilisateur",
-            "poste de travail",
-            "postes de travail",
-            "système d'information",
-            "systèmes d'information",
-            "active directory",
-            "saas",
-            "tma",
-            "mco",
-            "itsm",
-        )
-        has_strong_it = any(t in text_blob for t in it_fallback_terms)
-
-        target_cpvs = [re.sub(r"\D", "", str(c)) for c in (profile.target_cpv_codes or []) if c]
-        cpv_prefixes = {c[:2] for c in target_cpvs if len(c) >= 2}
-        has_cpv_match = it_cpv_match or any(
-            c[:2] in cpv_prefixes or any(c.startswith(tc[:4]) for tc in target_cpvs if len(tc) >= 4)
-            for c in cpvs
-            if len(c) >= 2
-        )
-
-        return has_cpv_match or bool(matched_kws) or has_strong_it
+        return bool(specific_matches(profile, tender) or useful_keywords(profile, text_blob) or service_context(text_blob))
 
     def _heuristic_go_no_go(
         self,
         profile: CompanyProfile | None,
         tender: dict[str, Any],
     ) -> tuple[int, list[str]]:
+        exclusion = notice_scope(tender)
+        if exclusion == "hardware":
+            return 8, ["Location ou fourniture de matériel. Aucun lot de service cible identifié."]
+        if exclusion == "specialised":
+            return 12, ["Maintenance applicative spécialisée. Vérifier l’expertise ou un lot autonome avant de candidater."]
         if not self.is_relevant_to_profile(profile, tender):
-            return 8, ["Hors périmètre IT / FinOps / Support N1 (filtré automatiquement)."]
+            return 8, ["Aucun service cible identifié dans le texte et les CPV spécifiques."]
 
         score = 26
         reasons: list[str] = []
@@ -321,32 +255,16 @@ class LlmAnalyzer:
         )
         region = str(tender.get("region") or ("EU" if tender.get("source") == "TED" else "FR")).upper()
         country = str(tender.get("country") or "FRA").upper()
-        cpvs = [re.sub(r"\D", "", str(c)) for c in (tender.get("cpv_codes") or [])]
-
         # 1. Domain / CPV / Keyword Suitability (up to +36)
         if profile:
-            target_cpvs = [re.sub(r"\D", "", str(c)) for c in (profile.target_cpv_codes or []) if c]
-            matched_kws = [
-                kw for kw in (profile.target_keywords or [])
-                if (re.search(rf"\b{re.escape(kw.lower())}\b", text_blob) if len(kw.strip()) <= 5 else kw.lower() in text_blob)
-            ]
-            matched_cpvs_exact4 = [
-                c for c in cpvs if any(len(tc) >= 4 and c.startswith(tc[:4]) for tc in target_cpvs)
-            ]
-            matched_cpvs_div2 = [
-                c for c in cpvs if any(len(tc) >= 2 and c[:2] == tc[:2] for tc in target_cpvs)
-            ]
-
-            if matched_cpvs_exact4 or matched_kws:
-                domain_pts = min(36, 16 + 5 * len(matched_kws) + 7 * len(matched_cpvs_exact4))
-                score += domain_pts
-                tags = list(dict.fromkeys(matched_kws[:3] + matched_cpvs_exact4[:2]))
-                reasons.append(f"Adéquation IT/MSP ({', '.join(tags)}).")
-            elif matched_cpvs_div2:
-                score += 20
-                reasons.append(f"Adéquation CPV sectorielle ({', '.join(matched_cpvs_div2[:3])}).")
-            else:
-                reasons.append("Correspondance CPV/mots-clés limitée — vérifier le périmètre technique.")
+            matches = specific_matches(profile, tender)
+            text = normalize(text_blob)
+            matched_kws = useful_keywords(profile, text)
+            context = service_context(text)
+            if matches or matched_kws or context:
+                score += min(36, 16 + 6 * len(matched_kws) + 7 * len(matches) + (10 if context else 0))
+                tags = matched_kws[:3] + matches[:2]
+                reasons.append("Service cible : " + (", ".join(tags) if tags else "périmètre confirmé par le texte de l’avis") + ".")
 
             # 2. Local Essonne (91) & South-IDF Proximity Priority (up to +24)
             target_depts = set(profile.target_departments or [])
@@ -362,7 +280,7 @@ class LlmAnalyzer:
                     reasons.append(f"Île-de-France (dept {dept}) — Couverture locale/remote Tradister.")
                 else:
                     score += 10
-                    reasons.append(f"France (dept {dept or 'national'}) — Éligible prestation à distance.")
+                    reasons.append(f"France (dept {dept or 'national'}) — vérifier les obligations sur site.")
             else:
                 if country in {"BEL", "LUX", "CHE", "MCO"}:
                     score += 10
@@ -381,14 +299,14 @@ class LlmAnalyzer:
         currency = str(tender.get("currency") or "EUR")
         min_amt = getattr(profile, "min_target_amount", None) if profile else 5000
         max_amt = getattr(profile, "max_target_amount", None) if profile else 90000
-        mapa_cap = max_amt if (max_amt and max_amt <= 120000) else 90000
+        mapa_cap = max_amt or 90000
 
         amount_note = ""
-        if isinstance(amount, (int, float)) and amount > 0:
+        if currency.upper() == "EUR" and isinstance(amount, (int, float)) and amount > 0:
             formatted_amt = f"{amount:,.0f} {currency}".replace(",", " ")
             if (min_amt or 0) <= amount <= mapa_cap:
                 score += 14
-                amount_note = f"Cible MAPA idéale ({formatted_amt} <= 90k€ — accessible SASU solo)"
+                amount_note = f"Montant dans la cible directe ({formatted_amt})"
             elif amount < (min_amt or 0):
                 score += 8
                 amount_note = f"Petit marché direct ({formatted_amt})"
@@ -404,7 +322,7 @@ class LlmAnalyzer:
                     amount_note = f"Marché d'envergure ({formatted_amt} — sous-traitance / GME uniquement)"
         elif is_mapa:
             score += 12
-            amount_note = "Procédure Adaptée (MAPA) — Accessible jeune SASU sans gros seuils CA"
+            amount_note = "Procédure adaptée — montant et capacités à confirmer dans le DCE"
         else:
             score += 3
             amount_note = "Procédure ouverte / montant non publié (vérifier RC & références)"
@@ -424,6 +342,14 @@ class LlmAnalyzer:
         else:
             reasons.append(f"{amount_note} • Date limite à confirmer dans le DCE.")
 
+        if currency.upper() == "EUR" and isinstance(amount, (int, float)) and amount > mapa_cap:
+            if amount > 250000:
+                return min(score, 59), [
+                    "Partenariat ou sous-traitance : montant global au-dessus de 250 000 EUR.",
+                    "Chercher un lot indépendant et vérifier son montant dans le DCE.",
+                    *reasons[:1],
+                ]
+            return min(score, 69), ["Budget au-dessus du plafond direct. Revue de capacité et de lot requise.", *reasons[:2]]
         return max(0, min(100, score)), reasons[:3]
 
     def analyze_dce_documents(

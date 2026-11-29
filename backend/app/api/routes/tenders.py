@@ -137,6 +137,7 @@ def list_tenders(
     min_score: int | None = Query(default=None, ge=0, le=100),
     only_relevant: bool = Query(default=True),
     only_open: bool = Query(default=True),
+    include_archived: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> list[TenderNoticeOut]:
@@ -162,7 +163,7 @@ def list_tenders(
         stmt = stmt.where(TenderNotice.source == source.upper())
     if status:
         stmt = stmt.where(TenderNotice.status == status)
-    else:
+    elif not include_archived:
         stmt = stmt.where(TenderNotice.status != "archived")
     if department:
         stmt = stmt.where(TenderNotice.department == department)

@@ -1,6 +1,16 @@
 export type Lang = "fr" | "en";
 
+export const SERVICE_CPV_CODES = ["72253000", "72253100", "72610000", "72611000", "72810000", "72262000", "72263000", "72246000"];
+
 const CPV_LABELS: Record<string, { fr: string; en: string }> = {
+  "72253000": { fr: "Assistance et support", en: "Helpdesk and support services" },
+  "72253100": { fr: "Assistance utilisateurs", en: "Helpdesk services" },
+  "72610000": { fr: "Services d’assistance informatique", en: "Computer support services" },
+  "72611000": { fr: "Assistance informatique technique", en: "Technical computer support services" },
+  "72810000": { fr: "Audit informatique", en: "Computer audit services" },
+  "72262000": { fr: "Développement logiciel", en: "Software development services" },
+  "72263000": { fr: "Implémentation de logiciels", en: "Software implementation services" },
+  "72246000": { fr: "Conseil en systèmes", en: "Systems consultancy services" },
   "72000000": { fr: "Services IT, conseil & support", en: "IT services, consulting & support" },
   "721": { fr: "Conseil matériel informatique", en: "Hardware consultancy" },
   "722": { fr: "Programmation & conseil logiciels", en: "Software programming & consulting" },
@@ -13,7 +23,7 @@ const CPV_LABELS: Record<string, { fr: string; en: string }> = {
 };
 
 export function getCpvLabel(code: string, lang: Lang): string {
-  const clean = String(code || "").replace(/\D/g, "");
+  const clean = String(code || "").replace(/\D/g, "").slice(0, 8);
   if (!clean) return "";
   if (CPV_LABELS[clean]) return CPV_LABELS[clean][lang];
   for (const len of [3, 2]) {
