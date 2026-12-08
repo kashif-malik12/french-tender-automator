@@ -69,21 +69,26 @@ class RagEngine:
                 logger.warning("OpenAI embedding error (%s); falling back to local hash embeddings.", exc)
 
         if provider == "gemini" and self.settings.gemini_api_key:
-            try:
-                from google import genai
+            from google import genai
 
-                client = genai.Client(api_key=self.settings.gemini_api_key)
-                vectors: list[list[float]] = []
-                for t in texts:
+            client = genai.Client(api_key=self.settings.gemini_api_key)
+            vectors: list[list[float]] = []
+            batch_size = 50
+            for start in range(0, len(texts), batch_size):
+                batch = texts[start : start + batch_size]
+                try:
                     resp = client.models.embed_content(
                         model=self.settings.gemini_embedding_model,
-                        contents=t[:8000],
+                        contents=[t[:8000] for t in batch],
                     )
-                    values = list(resp.embeddings[0].values)
-                    vectors.append(_normalize_vector(values, dim))
-                return vectors
-            except Exception as exc:
-                logger.warning("Gemini embedding error (%s); falling back to local hash embeddings.", exc)
+                    for emb in resp.embeddings:
+                        vectors.append(_normalize_vector(list(emb.values), dim))
+                except Exception as exc:
+                    logger.warning("Gemini embedding error (%s); falling back to local hash embeddings for remaining chunks.", exc)
+                    for remaining_t in texts[start:]:
+                        vectors.append(_deterministic_fallback_embedding(remaining_t, dim))
+                    break
+            return vectors
 
         return [_deterministic_fallback_embedding(t, dim) for t in texts]
 

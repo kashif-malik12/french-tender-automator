@@ -39,7 +39,11 @@ celery_app.conf.update(
                 minute=settings.boamp_cron_minute,
             ),
             "args": (settings.boamp_default_limit,),
-        }
+        },
+        "sync-mega-tenders-every-30m": {
+            "task": "app.worker.sync_mega_tender_folders",
+            "schedule": crontab(minute="*/30"),
+        },
     },
 )
 
@@ -253,6 +257,14 @@ def sync_boamp_to_db(
         "updated": updated,
         "filtered_out": filtered_out,
     }
+
+
+@celery_app.task(name="app.worker.sync_mega_tender_folders")
+def sync_mega_tender_folders() -> dict:
+    from app.services.mega_sync import sync_all_workspaces_to_mega
+
+    count = sync_all_workspaces_to_mega()
+    return {"synced_workspaces": count}
 
 
 @celery_app.task(name="app.worker.poll_boamp_tenders")

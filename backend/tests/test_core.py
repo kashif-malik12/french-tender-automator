@@ -163,3 +163,45 @@ def test_heuristic_go_no_go_relevance_and_docx_export(tmp_path: Path) -> None:
     )
     out = build_memoire_docx(ws, profile, tmp_path / "memoire.docx")
     assert out.exists() and out.stat().st_size > 1000
+
+
+def test_enrich_tenders_batch_llm_and_fallback(monkeypatch) -> None:
+    analyzer = LlmAnalyzer()
+    items = [
+        {
+            "id": 101,
+            "region": "FR",
+            "country": "FRA",
+            "title": "Infogérance et support informatique",
+            "buyer_name": "Mairie de Paris",
+            "procedure_type": "Procédure Ouverte",
+            "cpv_codes": ["72500000"],
+            "estimated_amount": 120000.0,
+            "go_no_go_summary": ["Service cible identifié : Infogérance."],
+            "description": "Prestation complète d'infogérance et support N1/N2 pour 300 postes.",
+        }
+    ]
+
+    # 1. Mocked LLM JSON response
+    monkeypatch.setattr(analyzer, "_has_active_llm", lambda: True)
+    monkeypatch.setattr(
+        analyzer,
+        "_call_text",
+        lambda sys, usr, json_mode=False: (
+            '{"items": {"101": {"translation": {"title": "IT Managed Services and Support", '
+            '"buyer_name": "City of Paris", "procedure_type": "Open Procedure", '
+            '"go_no_go_summary": ["Target service identified: Managed Services."]}, '
+            '"ai_summary": {"overview": "Full managed IT and N1/N2 support for 300 workstations.", '
+            '"key_points": ["Scope: 300 workstations", "Buyer: City of Paris"]}}}}'
+        ),
+    )
+    res = analyzer.enrich_tenders_batch(items, lang="en", include_translation=True, include_summary=True)
+    assert res[101]["translation"]["title"] == "IT Managed Services and Support"
+    assert res[101]["ai_summary"]["overview"].startswith("Full managed IT")
+    assert len(res[101]["ai_summary"]["key_points"]) == 2
+
+    # 2. Deterministic fallback when LLM is inactive
+    monkeypatch.setattr(analyzer, "_has_active_llm", lambda: False)
+    fallback = analyzer.enrich_tenders_batch(items, lang="en", include_translation=True, include_summary=True)
+    assert fallback[101]["translation"]["title"] == "Infogérance et support informatique"
+    assert "Prestation complète" in fallback[101]["ai_summary"]["overview"]

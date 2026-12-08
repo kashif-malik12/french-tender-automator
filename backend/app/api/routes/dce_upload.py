@@ -1,32 +1,130 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import re
 import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from sqlalchemy import desc, select
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from sqlalchemy import desc, or_, select
 from sqlalchemy.orm import Session
 
 from app.auth import require_auth
 from app.config import get_settings
 from app.database import get_db
-from app.models.db_models import TenderNotice, TenderWorkspace
+from app.models.db_models import DocumentChunk, TenderNotice, TenderWorkspace
 from app.schemas import WorkspaceCreateRequest, WorkspaceOut, WorkspaceUpdateRequest
 from app.services.dce_parser import process_uploaded_dce_files
 from app.services.llm_analyzer import LlmAnalyzer
+from app.services.mega_sync import ensure_portal_code, sync_workspace_to_mega_async
 from app.services.rag_engine import RagEngine
+from app.services.response_workflow import workspace_lock_reason
 from app.worker import get_or_create_company_profile
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"], dependencies=[Depends(require_auth)])
 
 
+def _extract_buyer_info(notice: TenderNotice) -> dict[str, str | None]:
+    """Extract buyer address, contact name/email/phone, and portal URL from notice raw_payload."""
+    rp = notice.raw_payload or {}
+    if not isinstance(rp, dict):
+        rp = {}
+    donnees = rp.get("donnees")
+    if isinstance(donnees, str):
+        try:
+            donnees = json.loads(donnees)
+        except Exception:
+            donnees = {}
+    if not isinstance(donnees, dict):
+        donnees = {}
+
+    org: dict[str, Any] = {}
+    comm: dict[str, Any] = {}
+    for section in donnees.values():
+        if not isinstance(section, dict):
+            continue
+        if isinstance(section.get("organisme"), dict):
+            org = section["organisme"]
+        initial = section.get("initial")
+        if isinstance(initial, dict) and isinstance(initial.get("communication"), dict):
+            comm = initial["communication"]
+        if isinstance(section.get("communication"), dict) and not comm:
+            comm = section["communication"]
+
+    street = str(org.get("adresse") or rp.get("adresse") or "").strip()
+    cp = str(org.get("cp") or org.get("codePostal") or "").strip()
+    city = str(org.get("ville") or rp.get("buyer-city") or "").strip()
+    dept = str(notice.department or "").strip()
+    loc_parts = [p for p in [street, " ".join(x for x in [cp, city] if x)] if p]
+    if not loc_parts and dept:
+        loc_parts.append(f"Dept. {dept}")
+    address = ", ".join(loc_parts) if loc_parts else None
+
+    portal_url = (
+        comm.get("urlDocConsul")
+        or comm.get("urlProfilAcheteur")
+        or comm.get("urlAcheteur")
+        or rp.get("url_profil")
+        or None
+    )
+    return {
+        "address": address,
+        "contact_name": str(comm.get("nomContact") or "").strip() or None,
+        "email": str(comm.get("adresseMailContact") or comm.get("courriel") or "").strip() or None,
+        "phone": str(comm.get("telContact") or comm.get("telephone") or "").strip() or None,
+        "portal_url": str(portal_url).strip() if portal_url else None,
+    }
+
+
+def _with_en_translations(db: Session, workspaces: list[TenderWorkspace]) -> list[WorkspaceOut]:
+    notice_ids = [ws.tender_notice_id for ws in workspaces if ws.tender_notice_id is not None]
+    notices_by_id: dict[int, TenderNotice] = {}
+    if notice_ids:
+        for n in db.execute(select(TenderNotice).where(TenderNotice.id.in_(notice_ids))).scalars().all():
+            notices_by_id[n.id] = n
+    out: list[WorkspaceOut] = []
+    for ws in workspaces:
+        item = WorkspaceOut.model_validate(ws)
+        item.portal_code = (ws.response_workflow or {}).get("portal_code") or f"TRD-{(ws.created_at or datetime.now(timezone.utc)).year}-{ws.id:04d}"
+        notice = notices_by_id.get(ws.tender_notice_id) if ws.tender_notice_id else None
+        if notice:
+            item.boamp_url = notice.boamp_url
+            item.source = notice.source
+            item.tender_status = notice.status
+            if notice.deadline_date:
+                dl = notice.deadline_date if notice.deadline_date.tzinfo else notice.deadline_date.replace(tzinfo=timezone.utc)
+                now = datetime.now(timezone.utc)
+                item.deadline_date = dl
+                item.days_remaining = (dl - now).days
+                item.is_expired = dl < now
+            item.buyer_info = _extract_buyer_info(notice)
+            if isinstance(notice.translations, dict):
+                en = notice.translations.get("en")
+                if isinstance(en, dict):
+                    item.title_en = en.get("title") or None
+                    item.buyer_name_en = en.get("buyer_name") or None
+        out.append(item)
+    return out
+
+
 @router.get("", response_model=list[WorkspaceOut])
-def list_workspaces(db: Session = Depends(get_db)) -> list[TenderWorkspace]:
-    stmt = select(TenderWorkspace).order_by(desc(TenderWorkspace.updated_at))
-    return list(db.execute(stmt).scalars().all())
+def list_workspaces(db: Session = Depends(get_db)) -> list[WorkspaceOut]:
+    stmt = (
+        select(TenderWorkspace)
+        .outerjoin(TenderNotice, TenderWorkspace.tender_notice_id == TenderNotice.id)
+        .where(
+            or_(
+                TenderWorkspace.tender_notice_id.is_(None),
+                TenderNotice.status.in_(["in_progress", "completed", "rejected"]),
+            )
+        )
+        .order_by(desc(TenderWorkspace.updated_at))
+    )
+    return _with_en_translations(db, list(db.execute(stmt).scalars().all()))
 
 
 @router.post("", response_model=WorkspaceOut)
@@ -50,7 +148,6 @@ def create_workspace(
             buyer_name = buyer_name or notice.buyer_name
             reference_code = reference_code or notice.boamp_id
             title = title or notice.title
-            notice.status = "in_progress"
 
     ws = TenderWorkspace(
         tender_notice_id=payload.tender_notice_id,
@@ -59,17 +156,117 @@ def create_workspace(
         reference_code=reference_code[:128] if reference_code else None,
     )
     db.add(ws)
+    db.flush()
+    ensure_portal_code(ws)
     db.commit()
     db.refresh(ws)
+    sync_workspace_to_mega_async(ws.id)
     return ws
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceOut)
-def get_workspace(workspace_id: int, db: Session = Depends(get_db)) -> TenderWorkspace:
+def get_workspace(workspace_id: int, db: Session = Depends(get_db)) -> WorkspaceOut:
     ws = db.get(TenderWorkspace, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    return ws
+    return _with_en_translations(db, [ws])[0]
+
+
+@router.post("/{workspace_id}/decision-brief", response_model=WorkspaceOut)
+def generate_decision_brief(
+    workspace_id: int,
+    lang: str = Query(default="en", pattern="^(fr|en)$"),
+    force: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> WorkspaceOut:
+    ws = db.get(TenderWorkspace, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+    flow = dict(ws.response_workflow or {})
+    briefs = dict(flow.get("go_no_go_brief") or {})
+    if not force and isinstance(briefs.get(lang), dict) and briefs[lang].get("actual_work"):
+        return _with_en_translations(db, [ws])[0]
+    notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
+    if workspace_lock_reason(ws, notice):
+        return _with_en_translations(db, [ws])[0]
+
+    chunks = list(
+        db.execute(
+            select(DocumentChunk)
+            .where(DocumentChunk.tender_workspace_id == ws.id)
+            .order_by(DocumentChunk.id.asc())
+            .limit(24)
+        )
+        .scalars()
+        .all()
+    )
+    excerpts = [f"[{c.document_role}] {c.content}" for c in chunks if c.content]
+    if not excerpts:
+        return _with_en_translations(db, [ws])[0]
+
+    profile = get_or_create_company_profile(db)
+    brief = LlmAnalyzer().generate_go_no_go_brief(excerpts, profile, lang=lang)
+    if brief:
+        briefs[lang] = brief
+        flow["go_no_go_brief"] = briefs
+        ws.response_workflow = flow
+        db.commit()
+        db.refresh(ws)
+    return _with_en_translations(db, [ws])[0]
+
+
+@router.post("/{workspace_id}/translate-en", response_model=WorkspaceOut)
+def translate_workspace_en(
+    workspace_id: int,
+    db: Session = Depends(get_db),
+) -> WorkspaceOut:
+    ws = db.get(TenderWorkspace, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+
+    flow = dict(ws.response_workflow or {})
+    if isinstance(flow.get("en_translations"), dict) and flow["en_translations"]:
+        return _with_en_translations(db, [ws])[0]
+
+    payload = {
+        "dce_summary": flow.get("dce_summary") or "",
+        "site_visit_details": ws.site_visit_details or "",
+        "evaluation_criteria": ws.evaluation_criteria or [],
+        "flagged_financial_legal": [
+            {
+                "clause_or_sheet": f.get("clause_or_sheet", ""),
+                "risk_level": f.get("risk_level", ""),
+                "summary": f.get("summary", ""),
+                "action": f.get("action", ""),
+            }
+            for f in (ws.flagged_financial_legal or [])
+        ],
+        "compliance_checklist": {
+            str(item.get("id")): {
+                "item": item.get("item", ""),
+                "notes": item.get("notes", ""),
+            }
+            for item in (ws.compliance_checklist or [])
+            if isinstance(item, dict) and item.get("id")
+        },
+        "memoire_sections": {
+            str(sec.get("id")): {
+                "title": sec.get("title", ""),
+                "cctp_requirement": sec.get("cctp_requirement", ""),
+                "weight_hint": sec.get("weight_hint", ""),
+            }
+            for sec in (ws.memoire_sections or [])
+            if isinstance(sec, dict) and sec.get("id")
+        },
+    }
+    translated = LlmAnalyzer().translate_workspace_to_en(payload)
+    if translated:
+        flow["en_translations"] = translated
+        ws.response_workflow = flow
+        db.commit()
+        db.refresh(ws)
+    return _with_en_translations(db, [ws])[0]
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)
@@ -82,8 +279,9 @@ def update_workspace(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    if (ws.response_workflow or {}).get("submission"):
-        raise HTTPException(409, "This response was submitted.")
+    notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
+    if reason := workspace_lock_reason(ws, notice):
+        raise HTTPException(409, reason)
     if payload.memoire_sections is not None and payload.memoire_sections != ws.memoire_sections:
         ws.response_workflow = {**(ws.response_workflow or {}), "drafts_approved": False}
 
@@ -111,14 +309,16 @@ def update_workspace(
 async def upload_dce_archive(
     workspace_id: int,
     files: list[UploadFile] = File(...),
+    replace: bool = Query(default=False),
     db: Session = Depends(get_db),
-) -> TenderWorkspace:
+) -> WorkspaceOut:
     ws = db.get(TenderWorkspace, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    if (ws.response_workflow or {}).get("submission"):
-        raise HTTPException(409, "This response was submitted.")
+    notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
+    if reason := workspace_lock_reason(ws, notice):
+        raise HTTPException(409, reason)
     if not files or len(files) > 20:
         raise HTTPException(400, "Upload between 1 and 20 files.")
     remaining = 50 * 1024 * 1024
@@ -158,26 +358,48 @@ async def upload_dce_archive(
     analyzer = LlmAnalyzer()
     analysis = analyzer.analyze_dce_documents(parsed_docs, profile)
 
-    existing_files = list(ws.dce_files or [])
+    if replace:
+        existing_by_name: dict[str, Any] = {}
+        ws.memoire_sections = []
+    else:
+        existing_by_name = {f.get("filename"): f for f in (ws.dce_files or []) if isinstance(f, dict) and f.get("filename")}
     for doc in parsed_docs:
-        existing_files.append(
-            {
-                "filename": doc.filename,
-                "role": doc.role,
-                "size": doc.size,
-                "extracted_chars": len(doc.text),
-                "notes": doc.notes,
-            }
-        )
+        existing_by_name[doc.filename] = {
+            "filename": doc.filename,
+            "role": doc.role,
+            "size": doc.size,
+            "extracted_chars": len(doc.text),
+            "notes": doc.notes,
+        }
 
-    ws.dce_files = existing_files
-    ws.submission_deadline = analysis.get("submission_deadline")
+    ws.dce_files = list(existing_by_name.values())
+    deadline = analysis.get("submission_deadline")
+    if not deadline and ws.tender_notice_id:
+        notice = db.get(TenderNotice, ws.tender_notice_id)
+        if notice and notice.deadline_date:
+            dt_utc = notice.deadline_date if notice.deadline_date.tzinfo else notice.deadline_date.replace(tzinfo=ZoneInfo("UTC"))
+            dt_paris = dt_utc.astimezone(ZoneInfo("Europe/Paris"))
+            deadline = f"{dt_utc.strftime('%d/%m/%Y %H:%M UTC')} ({dt_paris.strftime('%H:%M %Z')})"
+    ws.submission_deadline = deadline
     ws.site_visit_required = bool(analysis.get("site_visit_required", False))
     ws.site_visit_details = analysis.get("site_visit_details")
     ws.lots = analysis.get("lots", [])
     ws.evaluation_criteria = analysis.get("evaluation_criteria", [])
     ws.compliance_checklist = analysis.get("compliance_checklist", [])
     ws.flagged_financial_legal = analysis.get("flagged_financial_legal", [])
+    if not ws.memoire_sections and analysis.get("proposed_outline"):
+        ws.memoire_sections = [
+            {
+                "id": str(sec.get("id") or f"sec_{idx + 1}"),
+                "title": sec.get("title") or f"Section {idx + 1}",
+                "cctp_requirement": sec.get("cctp_requirement") or "",
+                "weight_hint": sec.get("weight_hint") or "",
+                "draft_markdown": "",
+                "citations": [],
+            }
+            for idx, sec in enumerate(analysis.get("proposed_outline") or [])
+            if isinstance(sec, dict)
+        ]
 
     # Preserve edited sections. A new DCE requires a fresh decision and validation.
     previous = ws.response_workflow or {}
@@ -199,6 +421,10 @@ async def upload_dce_archive(
     ws.compliance_checklist = checklist
     ws.response_workflow = {
         "recommendation": "REVIEW",
+        "portal_code": previous.get("portal_code"),
+        "mega_folder_name": previous.get("mega_folder_name"),
+        "mega_parent": previous.get("mega_parent"),
+        "go_no_go_brief": {"fr": analysis["go_no_go_brief"]} if isinstance(analysis.get("go_no_go_brief"), dict) else {},
         "portal_url": previous.get("portal_url"),
         "evidence": snippets,
         "outline": analysis.get("proposed_outline") or [],
@@ -208,9 +434,11 @@ async def upload_dce_archive(
         "requirements_reviewed": False,
         "documents": [{**doc, "requirement_id": ""} for doc in previous.get("documents", [])],
     }
+    ensure_portal_code(ws)
     db.commit()
     db.refresh(ws)
-    return ws
+    sync_workspace_to_mega_async(ws.id)
+    return _with_en_translations(db, [ws])[0]
 
 
 @router.post("/{workspace_id}/sections/{section_id}/regenerate", response_model=WorkspaceOut)
@@ -223,8 +451,9 @@ def regenerate_section_draft(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    if (ws.response_workflow or {}).get("submission"):
-        raise HTTPException(409, "This response was submitted.")
+    notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
+    if reason := workspace_lock_reason(ws, notice):
+        raise HTTPException(409, reason)
     profile = get_or_create_company_profile(db)
     rag = RagEngine()
     analyzer = LlmAnalyzer()

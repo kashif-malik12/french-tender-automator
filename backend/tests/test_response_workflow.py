@@ -1,7 +1,8 @@
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
-from app.services.response_workflow import price_response, response_blockers, snapshot
+from app.services.response_workflow import price_response, response_blockers, snapshot, workspace_lock_reason
 
 
 def workspace():
@@ -38,3 +39,24 @@ def test_receipt_does_not_change_package_snapshot_but_draft_edit_does():
     assert snapshot(ws) == old
     ws.memoire_sections[0]["draft_markdown"] = "Edited."
     assert snapshot(ws) != old
+
+
+def test_workspace_lock_reason_for_terminal_states():
+    active_ws = SimpleNamespace(response_workflow={"decision": "approve"})
+    future_notice = SimpleNamespace(status="in_progress", deadline_date=datetime.now(timezone.utc) + timedelta(days=2))
+    assert workspace_lock_reason(active_ws, future_notice) is None
+
+    submitted_ws = SimpleNamespace(response_workflow={"submission": {"reference": "REF-1"}})
+    assert workspace_lock_reason(submitted_ws, future_notice) is not None
+
+    completed_notice = SimpleNamespace(status="completed", deadline_date=datetime.now(timezone.utc) + timedelta(days=2))
+    assert workspace_lock_reason(active_ws, completed_notice) is not None
+
+    rejected_ws = SimpleNamespace(response_workflow={"decision": "reject"})
+    assert workspace_lock_reason(rejected_ws, future_notice) is not None
+
+    rejected_notice = SimpleNamespace(status="rejected", deadline_date=datetime.now(timezone.utc) + timedelta(days=2))
+    assert workspace_lock_reason(active_ws, rejected_notice) is not None
+
+    expired_notice = SimpleNamespace(status="in_progress", deadline_date=datetime.now(timezone.utc) - timedelta(minutes=1))
+    assert workspace_lock_reason(active_ws, expired_notice) is not None

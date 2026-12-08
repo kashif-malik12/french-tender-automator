@@ -19,12 +19,14 @@ from starlette.background import BackgroundTask
 from app.auth import require_auth
 from app.config import get_settings
 from app.database import get_db
-from app.models.db_models import KnowledgeDocument, TenderWorkspace
+from app.models.db_models import KnowledgeDocument, TenderNotice, TenderWorkspace
+from app.services.mega_sync import sync_workspace_to_mega_async
+from app.services.rag_engine import RagEngine
 from app.schemas import WorkspaceOut
 from app.services.docx_builder import build_memoire_docx
 from app.services.llm_analyzer import LlmAnalyzer
 from app.services.rag_engine import RagEngine
-from app.services.response_workflow import price_response, response_blockers, snapshot
+from app.services.response_workflow import price_response, response_blockers, snapshot, workspace_lock_reason
 from app.worker import get_or_create_company_profile
 
 router = APIRouter(prefix="/workspaces", tags=["response"], dependencies=[Depends(require_auth)])
@@ -77,6 +79,13 @@ def require_editable(flow):
         raise HTTPException(409, "This response was submitted.")
 
 
+def require_workspace_editable(db: Session, ws: TenderWorkspace) -> None:
+    notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
+    reason = workspace_lock_reason(ws, notice)
+    if reason:
+        raise HTTPException(409, reason)
+
+
 def require_approved(flow):
     require_editable(flow)
     if flow.get("decision") != "approve" or flow.get("eligibility") != "verified":
@@ -106,6 +115,7 @@ def update_response(workspace_id: int, body: ResponseUpdate, db: Session = Depen
         if not flow.get("submission") or set(values) != {"outcome"}:
             raise HTTPException(409, "Record submission before updating its outcome.")
         return save(db, ws, {**flow, **values})
+    require_workspace_editable(db, ws)
     require_editable(flow)
     if values.get("decision") == "approve" and (not ws.dce_files or (values.get("eligibility") or flow.get("eligibility")) != "verified" or not (values.get("decision_notes") or flow.get("decision_notes") or "").strip()):
         raise HTTPException(400, "Add a DCE and the reasons for approval first.")
@@ -123,12 +133,20 @@ def update_response(workspace_id: int, body: ResponseUpdate, db: Session = Depen
     if flow.get("eligibility") == "failed":
         flow["decision"] = "reject"
     flow.pop("validated", None)
-    return save(db, ws, flow)
+    if flow.get("decision") == "reject" and ws.tender_notice_id:
+        notice = db.get(TenderNotice, ws.tender_notice_id)
+        if notice and notice.status != "completed":
+            notice.status = "rejected"
+    saved_ws = save(db, ws, flow)
+    if flow.get("decision") == "reject":
+        sync_workspace_to_mega_async(saved_ws.id)
+    return saved_ws
 
 
 @router.post("/{workspace_id}/response/pricing", response_model=WorkspaceOut)
 def calculate_pricing(workspace_id: int, body: PriceInput, db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_approved(flow)
     flow["pricing"] = price_response(**body.model_dump())
@@ -140,6 +158,7 @@ def calculate_pricing(workspace_id: int, body: PriceInput, db: Session = Depends
 @router.post("/{workspace_id}/response/generate", response_model=WorkspaceOut)
 def generate_response(workspace_id: int, db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_approved(flow)
     profile = get_or_create_company_profile(db)
@@ -175,6 +194,7 @@ async def attach_document(workspace_id: int, requirement_id: str = Form(""),
                           knowledge_id: int | None = Form(None), file: UploadFile | None = File(None),
                           db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_approved(flow)
     if (knowledge_id is None) == (file is None) or (kind == "receipt" and knowledge_id is not None):
@@ -206,7 +226,9 @@ async def attach_document(workspace_id: int, requirement_id: str = Form(""),
                                                        "requirement_id": requirement_id if kind == "response" else ""}]
     if kind == "response":
         flow.pop("validated", None)
-    return save(db, ws, flow)
+    saved_ws = save(db, ws, flow)
+    sync_workspace_to_mega_async(saved_ws.id)
+    return saved_ws
 
 
 @router.get("/{workspace_id}/response/documents/{document_id}")
@@ -222,6 +244,7 @@ def download_document(workspace_id: int, document_id: str, db: Session = Depends
 @router.delete("/{workspace_id}/response/documents/{document_id}", response_model=WorkspaceOut)
 def remove_document(workspace_id: int, document_id: str, db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_editable(flow)
     flow["documents"] = [row for row in flow.get("documents", []) if row["id"] != document_id]
@@ -232,6 +255,7 @@ def remove_document(workspace_id: int, document_id: str, db: Session = Depends(g
 @router.post("/{workspace_id}/response/validate")
 def validate_response(workspace_id: int, db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_editable(flow)
     blockers = response_blockers(ws)
@@ -276,6 +300,7 @@ def download_package(workspace_id: int, db: Session = Depends(get_db)):
 @router.post("/{workspace_id}/response/submit", response_model=WorkspaceOut)
 def mark_submitted(workspace_id: int, body: Submission, db: Session = Depends(get_db)):
     ws = get_workspace(db, workspace_id, locked=True)
+    require_workspace_editable(db, ws)
     flow = dict(ws.response_workflow or {})
     require_approved(flow)
     if flow.get("validated") != snapshot(ws) or response_blockers(ws):
@@ -287,4 +312,49 @@ def mark_submitted(workspace_id: int, body: Submission, db: Session = Depends(ge
     flow["submission"] = {"reference": body.reference.strip(), "submitted_at": body.submitted_at.isoformat(),
                           "receipt_id": receipts[-1]["id"]}
     flow["outcome"] = "pending"
-    return save(db, ws, flow)
+    if ws.tender_notice_id:
+        notice = db.get(TenderNotice, ws.tender_notice_id)
+        if notice:
+            notice.status = "completed"
+    saved_ws = save(db, ws, flow)
+    _archive_submission_to_kb(db, saved_ws)
+    sync_workspace_to_mega_async(saved_ws.id)
+    return saved_ws
+
+
+def _archive_submission_to_kb(db: Session, ws: TenderWorkspace) -> None:
+    """Index submitted tender proposal sections into the Knowledge Base for future RAG reuse."""
+    try:
+        parts = [f"# {ws.title}", f"Acheteur: {ws.buyer_name or 'N/A'}"]
+        admin_draft = (ws.response_workflow or {}).get("admin_draft")
+        if admin_draft:
+            parts.append(f"## Brouillon administratif\n{admin_draft}")
+        for sec in ws.memoire_sections or []:
+            title = sec.get("title") or sec.get("id") or "Section"
+            draft = (sec.get("draft_markdown") or "").strip()
+            if draft:
+                parts.append(f"## {title}\n{draft}")
+        full_text = "\n\n".join(parts).strip()
+        if not full_text:
+            return
+        settings = get_settings()
+        settings.kb_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"submitted_ws_{ws.id}.md"
+        dest_path = settings.kb_dir / filename
+        raw_bytes = full_text.encode("utf-8")
+        dest_path.write_bytes(raw_bytes)
+        kb_doc = KnowledgeDocument(
+            title=f"Soumission #{ws.id} — {ws.title}"[:255],
+            category="methodology",
+            filename=filename,
+            storage_path=str(dest_path),
+            file_type="md",
+            file_size=len(raw_bytes),
+            chunk_count=0,
+        )
+        db.add(kb_doc)
+        db.commit()
+        db.refresh(kb_doc)
+        RagEngine().index_knowledge_document(db, kb_doc, full_text)
+    except Exception:
+        db.rollback()

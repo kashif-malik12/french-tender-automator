@@ -8,6 +8,7 @@ interface Props {
   lang: Lang;
   section: MemoireSection;
   regenerating: boolean;
+  locked?: boolean;
   onChangeDraft: (sectionId: string, nextDraft: string) => void;
   onRegenerate: (sectionId: string) => void;
 }
@@ -16,6 +17,7 @@ export function SectionEditor({
   lang,
   section,
   regenerating,
+  locked = false,
   onChangeDraft,
   onRegenerate,
 }: Props) {
@@ -41,7 +43,7 @@ export function SectionEditor({
           )}
           <button
             type="button"
-            disabled={regenerating}
+            disabled={regenerating || locked}
             onClick={() => onRegenerate(section.id)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
@@ -95,9 +97,12 @@ export function SectionEditor({
           </label>
           <textarea
             value={section.draft_markdown}
+            disabled={locked}
             onChange={(e) => onChangeDraft(section.id, e.target.value)}
             rows={13}
-            className="w-full rounded-lg border border-slate-300 p-3 font-mono text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none"
+            className={`w-full rounded-lg border border-slate-300 p-3 font-mono text-xs leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none ${
+              locked ? "cursor-not-allowed bg-slate-50 text-slate-600" : ""
+            }`}
           />
         </div>
       </div>

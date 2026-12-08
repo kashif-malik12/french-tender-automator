@@ -63,10 +63,23 @@ class TenderNoticeOut(BaseModel):
     attribution: str
     go_no_go_score: int | None
     go_no_go_summary: list[str]
+    translations: dict[str, Any] = Field(default_factory=dict)
+    ai_summary: dict[str, Any] = Field(default_factory=dict)
     status: str
+    has_workspace: bool = False
+    workspace_stage: str | None = None
+    portal_code: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class TenderEnrichRequest(BaseModel):
+    tender_ids: list[int] = Field(default_factory=list, max_length=50)
+    lang: str = Field(default="en", pattern="^(fr|en)$")
+    include_translation: bool = True
+    include_summary: bool = True
+    force: bool = False
 
 
 class TenderStatusUpdate(BaseModel):
@@ -123,6 +136,16 @@ class WorkspaceOut(BaseModel):
     tender_notice_id: int | None
     title: str
     buyer_name: str | None
+    title_en: str | None = None
+    buyer_name_en: str | None = None
+    boamp_url: str | None = None
+    source: str | None = None
+    tender_status: str | None = None
+    is_expired: bool = False
+    deadline_date: datetime | None = None
+    days_remaining: int | None = None
+    portal_code: str | None = None
+    buyer_info: dict[str, Any] | None = None
     reference_code: str | None
     dce_files: list[dict[str, Any]]
     submission_deadline: str | None

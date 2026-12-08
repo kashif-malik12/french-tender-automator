@@ -33,6 +33,7 @@ class CompanyProfile(Base):
     target_departments: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     target_keywords: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     procedure_types: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    excluded_criteria: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     min_days_remaining: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     min_target_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     max_target_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -73,6 +74,8 @@ class TenderNotice(Base):
     )
     go_no_go_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     go_no_go_summary: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    translations: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    ai_summary: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="new", index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

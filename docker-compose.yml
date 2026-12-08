@@ -43,6 +43,7 @@ services:
       DATA_DIR: ${DATA_DIR:-/app/data}
     volumes:
       - app_data:/app/data
+      - /home/deploy/.megaCmd/session:/etc/mega-session:ro
     depends_on:
       db:
         condition: service_healthy
@@ -71,6 +72,7 @@ services:
       DATA_DIR: ${DATA_DIR:-/app/data}
     volumes:
       - app_data:/app/data
+      - /home/deploy/.megaCmd/session:/etc/mega-session:ro
     depends_on:
       db:
         condition: service_healthy

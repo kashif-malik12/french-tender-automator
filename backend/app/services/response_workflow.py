@@ -2,9 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
-from app.models.db_models import TenderWorkspace
+from app.models.db_models import TenderNotice, TenderWorkspace
+
+
+def workspace_lock_reason(ws: TenderWorkspace, notice: TenderNotice | None = None) -> str | None:
+    """Return a lock reason if the workspace is completed, rejected, or expired."""
+    flow = ws.response_workflow or {}
+    if flow.get("submission") or (notice and notice.status == "completed"):
+        return "This workspace is completed and locked for further changes."
+    if flow.get("decision") == "reject" or (notice and notice.status == "rejected"):
+        return "This workspace is rejected and locked for further changes."
+    if notice and notice.deadline_date:
+        dl = notice.deadline_date if notice.deadline_date.tzinfo else notice.deadline_date.replace(tzinfo=timezone.utc)
+        if dl < datetime.now(timezone.utc):
+            return "This workspace is expired and locked for further changes."
+    return None
 
 
 def price_response(labour, overhead, other, margin):

@@ -8,6 +8,7 @@ import {
   LogOut,
   Radar,
   ShieldAlert,
+  Star,
 } from "lucide-react";
 import {
   apiFetch,
@@ -18,7 +19,7 @@ import {
 } from "@/lib/api";
 import { UI_TEXT, type Lang } from "@/lib/i18n";
 import { KnowledgeBaseView } from "@/components/KnowledgeBaseView";
-import { VeilleFeed } from "@/components/VeilleFeed";
+import { VeilleFeed, type TriageFilter } from "@/components/VeilleFeed";
 import { WorkspaceView } from "@/components/WorkspaceView";
 
 type Tab = "veille" | "workspace" | "kb";
@@ -63,12 +64,14 @@ function LangToggle({
 }
 
 export default function HomePage() {
-  const [lang, setLang] = useState<Lang>("fr");
+  const [lang, setLang] = useState<Lang>("en");
+  const [langReady, setLangReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("veille");
+  const [triageFilter, setTriageFilter] = useState<TriageFilter>("UNSEEN");
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<number | null>(null);
 
   const t = UI_TEXT[lang];
@@ -81,6 +84,7 @@ export default function HomePage() {
     if (saved === "en" || saved === "fr") {
       setLang(saved);
     }
+    setLangReady(true);
     const onUnauth = () => {
       setStoredToken(null);
       setAuthenticated(false);
@@ -269,10 +273,12 @@ export default function HomePage() {
         </div>
       </div>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:py-6">
-        {activeTab === "veille" && (
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:py-6">
+        {langReady && activeTab === "veille" && (
           <VeilleFeed
             lang={lang}
+            triageFilter={triageFilter}
+            onTriageFilterChange={setTriageFilter}
             onOpenWorkspaceForTender={handleOpenWorkspaceForTender}
           />
         )}
@@ -288,16 +294,32 @@ export default function HomePage() {
 
       {/* Mobile PWA Bottom Navigation */}
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur sm:hidden">
-        <div className="grid grid-cols-3 text-center">
+        <div className="grid grid-cols-4 text-center">
           <button
             type="button"
-            onClick={() => setActiveTab("veille")}
+            onClick={() => {
+              setActiveTab("veille");
+              if (triageFilter === "FAVORITES") setTriageFilter("UNSEEN");
+            }}
             className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold ${
-              activeTab === "veille" ? "text-blue-700" : "text-slate-500"
+              activeTab === "veille" && triageFilter !== "FAVORITES" ? "text-blue-700" : "text-slate-500"
             }`}
           >
             <Radar className="h-5 w-5" />
             {t.mobVeille}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("veille");
+              setTriageFilter("FAVORITES");
+            }}
+            className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold ${
+              activeTab === "veille" && triageFilter === "FAVORITES" ? "text-amber-600" : "text-slate-500"
+            }`}
+          >
+            <Star className="h-5 w-5" />
+            {t.mobFavorites}
           </button>
           <button
             type="button"

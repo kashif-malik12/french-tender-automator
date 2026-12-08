@@ -14,6 +14,7 @@ interface Props {
     summary: string;
     action: string;
   }>;
+  locked?: boolean;
   onToggleItem: (id: string) => void;
 }
 
@@ -21,6 +22,7 @@ export function ComplianceChecklist({
   lang,
   checklist,
   flaggedFinancialLegal,
+  locked = false,
   onToggleItem,
 }: Props) {
   const t = UI_TEXT[lang];
@@ -36,8 +38,11 @@ export function ComplianceChecklist({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onToggleItem(item.id)}
-                className="flex w-full items-start gap-2.5 rounded-lg border border-slate-100 p-2.5 text-left transition hover:bg-slate-50"
+                disabled={locked}
+                onClick={() => !locked && onToggleItem(item.id)}
+                className={`flex w-full items-start gap-2.5 rounded-lg border border-slate-100 p-2.5 text-left transition ${
+                  locked ? "cursor-not-allowed opacity-75" : "hover:bg-slate-50"
+                }`}
               >
                 {item.checked ? (
                   <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />

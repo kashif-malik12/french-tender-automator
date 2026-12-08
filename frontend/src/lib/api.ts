@@ -23,6 +23,22 @@ export interface CompanyProfile {
   excluded_criteria?: string[];
 }
 
+export interface TenderTranslation {
+  title?: string;
+  buyer_name?: string | null;
+  procedure_type?: string | null;
+  description?: string | null;
+  go_no_go_summary?: string[];
+}
+
+export interface TenderAiSummary {
+  overview: string;
+  actual_work?: string;
+  suitability_rating?: number;
+  suitability_analysis?: string;
+  key_points?: string[];
+}
+
 export interface TenderNotice {
   id: number;
   boamp_id: string;
@@ -44,7 +60,12 @@ export interface TenderNotice {
   attribution: string;
   go_no_go_score?: number | null;
   go_no_go_summary: string[];
+  translations?: Record<string, TenderTranslation>;
+  ai_summary?: Record<string, TenderAiSummary>;
   status: string;
+  has_workspace?: boolean;
+  workspace_stage?: string | null;
+  portal_code?: string | null;
 }
 
 export interface KnowledgeDocument {
@@ -89,6 +110,22 @@ export interface TenderWorkspace {
   tender_notice_id?: number | null;
   title: string;
   buyer_name?: string | null;
+  title_en?: string | null;
+  buyer_name_en?: string | null;
+  boamp_url?: string | null;
+  source?: string | null;
+  tender_status?: string | null;
+  is_expired?: boolean;
+  deadline_date?: string | null;
+  days_remaining?: number | null;
+  portal_code?: string | null;
+  buyer_info?: {
+    address?: string | null;
+    contact_name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    portal_url?: string | null;
+  } | null;
   reference_code?: string | null;
   dce_files: Array<{
     filename: string;
@@ -112,6 +149,33 @@ export interface TenderWorkspace {
   }>;
   memoire_sections: MemoireSection[];
   response_workflow?: {
+    dce_summary?: string;
+    go_no_go_brief?: Record<
+      string,
+      {
+        verdict_hint?: string;
+        verdict_reason?: string;
+        actual_work?: string;
+        fit_for_tradister?: string;
+        dealbreakers?: string[];
+      }
+    >;
+    en_translations?: {
+      dce_summary?: string;
+      site_visit_details?: string;
+      evaluation_criteria?: Array<{ name: string; weight: string }>;
+      flagged_financial_legal?: Array<{
+        clause_or_sheet: string;
+        risk_level: string;
+        summary: string;
+        action: string;
+      }>;
+      compliance_checklist?: Record<string, { item?: string; notes?: string }>;
+      memoire_sections?: Record<
+        string,
+        { title?: string; cctp_requirement?: string; weight_hint?: string }
+      >;
+    };
     decision?: string; decision_notes?: string; eligibility?: string; requirements_reviewed?: boolean;
     evidence?: Array<{file:string; role:string; excerpt:string}>;
     admin_draft?: string; drafts_approved?: boolean; approved_deadline?: string;
