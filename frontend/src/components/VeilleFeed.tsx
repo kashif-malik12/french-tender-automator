@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  Archive,
   Building2,
   CheckCheck,
   ChevronLeft,
@@ -17,7 +18,7 @@ import { getCpvLabel, SERVICE_CPV_CODES, UI_TEXT, type Lang } from "@/lib/i18n";
 import { FavoriteTile } from "./FavoriteTile";
 import { GoNoGoCard } from "./GoNoGoCard";
 
-export type TriageFilter = "UNSEEN" | "ALL" | "PASS" | "FAVORITES" | "FAVORITES_7D" | "IN_PROGRESS";
+export type TriageFilter = "UNSEEN" | "ALL" | "PASS" | "ARCHIVED" | "FAVORITES" | "FAVORITES_7D" | "IN_PROGRESS";
 
 interface Props {
   lang: Lang;
@@ -40,6 +41,7 @@ export function VeilleFeed({
   const t = UI_TEXT[lang];
   const locale = lang === "fr" ? "fr-FR" : "en-GB";
   const [tenders, setTenders] = useState<TenderNotice[]>([]);
+  const [archiveResult, setArchiveResult] = useState<TenderNotice[] | "error" | null>(null);
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
   const lastSyncAt = profile?.last_fr_eu_sync_at;
   const [deptsInput, setDeptsInput] = useState("");
@@ -49,6 +51,8 @@ export function VeilleFeed({
   const [kwInput, setKwInput] = useState("");
   const [internalTriageFilter, setInternalTriageFilter] = useState<TriageFilter>("UNSEEN");
   const triageFilter = controlledTriageFilter ?? internalTriageFilter;
+  const isArchivedTab = triageFilter === "ARCHIVED";
+  const archivedTenders = Array.isArray(archiveResult) ? archiveResult : [];
   const setTriageFilter = (next: TriageFilter) => {
     setInternalTriageFilter(next);
     onTriageFilterChange?.(next);
@@ -96,7 +100,28 @@ export function VeilleFeed({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!isArchivedTab) return;
+
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      status: "archived", limit: "500", only_relevant: "false", only_open: "false",
+    });
+    if (regionFilter !== "ALL") params.set("region", regionFilter);
+
+    setArchiveResult(null);
+    apiFetch<TenderNotice[]>(`/tenders?${params}`, { signal: controller.signal })
+      .then((list) => {
+        if (!controller.signal.aborted) setArchiveResult(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setArchiveResult("error");
+      });
+    return () => controller.abort();
+  }, [isArchivedTab, regionFilter]);
+
   async function handleRegionChange(next: RegionFilter) {
+    if (isArchivedTab && next !== regionFilter) setArchiveResult(null);
     setRegionFilter(next);
     setCurrentPage(1);
     await loadAll(next, minScoreFilter);
@@ -179,6 +204,10 @@ export function VeilleFeed({
       setTenders((prev) => prev.filter((item) => item.id !== id));
     } else {
       setTenders((prev) => prev.map((item) => (item.id === id ? updated : item)));
+      if (archivedTenders.some((item) => item.id === id)) {
+        setArchiveResult((prev) => Array.isArray(prev) ? prev.filter((item) => item.id !== id) : prev);
+        await loadAll(regionFilter, minScoreFilter);
+      }
     }
   }
 
@@ -224,7 +253,7 @@ export function VeilleFeed({
   const isTileView = isFavTab || triageFilter === "IN_PROGRESS";
   const favBasePool = triageFilter === "FAVORITES_7D" ? favUrgentPool : favPool;
 
-  const visibleTenders =
+  const visibleTenders = isArchivedTab ? archivedTenders :
     triageFilter === "UNSEEN"
       ? unseenPool
       : triageFilter === "ALL"
@@ -329,6 +358,7 @@ export function VeilleFeed({
 
   // Auto-enrich visible page items with AI summary (and English translation when lang === "en")
   useEffect(() => {
+    if (isArchivedTab) return;
     const missing = pageItems.filter((item) => {
       const key = `${item.id}:${lang}`;
       if (attemptedEnrichRef.current.has(key)) return false;
@@ -374,7 +404,7 @@ export function VeilleFeed({
     return () => {
       cancelled = true;
     };
-  }, [lang, pageItems]);
+  }, [isArchivedTab, lang, pageItems]);
 
   async function handleRefreshAi(id: number) {
     setEnrichingIds((prev) => Array.from(new Set([...prev, id])));
@@ -392,6 +422,9 @@ export function VeilleFeed({
       if (updatedList.length > 0) {
         const updated = updatedList[0];
         setTenders((prev) => prev.map((item) => (item.id === id ? updated : item)));
+        setArchiveResult((prev) => Array.isArray(prev)
+          ? prev.map((item) => (item.id === id ? updated : item))
+          : prev);
       }
     } catch (err) {
       setMessage(String(err));
@@ -469,7 +502,7 @@ export function VeilleFeed({
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
       {/* Main Left Column: Triage Tabs, Filters, and Tenders / Tiles */}
       <div className="space-y-4 lg:col-span-9">
-      {/* Triage / Screening Tabs (Unseen / All / Pass / Favorites / Favorites <=7d) */}
+      {/* Triage tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {(
@@ -477,6 +510,7 @@ export function VeilleFeed({
               { id: "UNSEEN", label: `🆕 ${t.triageUnseen}`, count: unseenPool.length },
               { id: "ALL", label: `📋 ${t.triageAll}`, count: tenders.length },
               { id: "PASS", label: `⏭️ ${t.triagePass}`, count: passPool.length },
+              { id: "ARCHIVED", label: t.triageArchived, count: null },
               { id: "FAVORITES", label: `⭐ ${t.triageFavorites}`, count: favPendingPool.length },
               { id: "FAVORITES_7D", label: `⏰ ${t.triageFavorites7d}`, count: favUrgentPendingPool.length },
               { id: "IN_PROGRESS", label: `🚀 ${t.triageInProgress}`, count: inProgressPool.length },
@@ -485,7 +519,9 @@ export function VeilleFeed({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={triageFilter === tab.id}
               onClick={() => {
+                if (tab.id === "ARCHIVED" && !isArchivedTab) setArchiveResult(null);
                 setTriageFilter(tab.id);
                 setCurrentPage(1);
               }}
@@ -501,14 +537,17 @@ export function VeilleFeed({
                   : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
+              {tab.id === "ARCHIVED" && <Archive className="h-3.5 w-3.5" />}
               <span>{tab.label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                  triageFilter === tab.id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {tab.count}
-              </span>
+              {tab.count !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                    triageFilter === tab.id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -640,7 +679,11 @@ export function VeilleFeed({
 
       {pageItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-          {triageFilter === "UNSEEN" && tenders.length > 0
+          {isArchivedTab ? (
+            <span role="status">
+              {archiveResult === null ? t.loadingArchived : archiveResult === "error" ? t.archiveLoadError : t.emptyArchived}
+            </span>
+          ) : triageFilter === "UNSEEN" && tenders.length > 0
             ? t.emptyUnseen
             : triageFilter === "FAVORITES_7D"
               ? t.emptyFavorites7d

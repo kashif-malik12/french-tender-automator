@@ -276,14 +276,16 @@ export function GoNoGoCard({
                 </a>
               )}
 
-              <button
-                type="button"
-                onClick={() => onStatusChange(tender.id, "archived")}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
-              >
-                <Archive className="h-3.5 w-3.5" />
-                {t.archive}
-              </button>
+              {tender.status !== "archived" && (
+                <button
+                  type="button"
+                  onClick={() => onStatusChange(tender.id, "archived")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  {t.archive}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onCreateWorkspace(tender)}
