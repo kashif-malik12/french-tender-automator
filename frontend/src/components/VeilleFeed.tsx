@@ -510,10 +510,10 @@ export function VeilleFeed({
               { id: "UNSEEN", label: `🆕 ${t.triageUnseen}`, count: unseenPool.length },
               { id: "ALL", label: `📋 ${t.triageAll}`, count: tenders.length },
               { id: "PASS", label: `⏭️ ${t.triagePass}`, count: passPool.length },
-              { id: "ARCHIVED", label: t.triageArchived, count: null },
               { id: "FAVORITES", label: `⭐ ${t.triageFavorites}`, count: favPendingPool.length },
               { id: "FAVORITES_7D", label: `⏰ ${t.triageFavorites7d}`, count: favUrgentPendingPool.length },
               { id: "IN_PROGRESS", label: `🚀 ${t.triageInProgress}`, count: inProgressPool.length },
+              { id: "ARCHIVED", label: t.triageArchived, count: null },
             ] as const
           ).map((tab) => (
             <button
