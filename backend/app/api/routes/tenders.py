@@ -64,6 +64,7 @@ def _profile_to_schema(profile: CompanyProfile) -> CompanyProfileSchema:
         include_all_france=profile.include_all_france,
         include_eu=profile.include_eu,
         min_suitability_score=profile.min_suitability_score,
+        last_fr_eu_sync_at=profile.last_fr_eu_sync_at,
         excluded_criteria=(
             list(profile.excluded_criteria)
             if profile.excluded_criteria is not None
@@ -266,7 +267,7 @@ def trigger_boamp_sync(
     db: Session = Depends(get_db),
 ) -> dict:
     if payload.async_mode:
-        task = poll_boamp_tenders.delay(payload.limit, payload.eu_limit)
+        task = poll_boamp_tenders.delay(payload.limit, payload.eu_limit, payload.include_eu)
         return {"queued": True, "task_id": task.id}
     try:
         stats = sync_boamp_to_db(

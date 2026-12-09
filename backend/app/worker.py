@@ -230,7 +230,9 @@ def sync_boamp_to_db(
 
     eu_records: list[dict[str, Any]] = []
     ted_fr_records: list[dict[str, Any]] = []
-    if include_eu and profile.include_eu and eu_limit > 0:
+    sync_ted = include_eu and profile.include_eu and eu_limit > 0
+    ted_failed = False
+    if sync_ted:
         try:
             ted_fr_records = ted_client.fetch_tenders(
                 cpv_codes=profile.target_cpv_codes,
@@ -243,10 +245,15 @@ def sync_boamp_to_db(
                 country_filter="EU_NON_FR",
             )
         except Exception as exc:
+            ted_failed = True
             logger.warning("TED EU sync partially failed: %s", exc)
 
     all_records = fr_records + ted_fr_records + eu_records
+    # Serialize the write phase of scheduled and manual refreshes for this profile.
+    db.execute(select(CompanyProfile.id).where(CompanyProfile.id == profile.id).with_for_update())
     inserted, updated, filtered_out = _upsert_tender_records(db, profile, all_records, analyzer)
+    if sync_ted and not ted_failed:
+        profile.last_fr_eu_sync_at = datetime.now(timezone.utc)
     db.commit()
 
     return {
@@ -256,6 +263,7 @@ def sync_boamp_to_db(
         "inserted": inserted,
         "updated": updated,
         "filtered_out": filtered_out,
+        "ted_failed": ted_failed,
     }
 
 
@@ -268,11 +276,11 @@ def sync_mega_tender_folders() -> dict:
 
 
 @celery_app.task(name="app.worker.poll_boamp_tenders")
-def poll_boamp_tenders(limit: int = 30, eu_limit: int = 25) -> dict[str, Any]:
+def poll_boamp_tenders(limit: int = 30, eu_limit: int = 25, include_eu: bool = True) -> dict[str, Any]:
     """Scheduled Celery task for automated France (BOAMP) + EU (TED) veille."""
     db = SessionLocal()
     try:
-        result = sync_boamp_to_db(db, limit=limit, eu_limit=eu_limit, include_eu=True)
+        result = sync_boamp_to_db(db, limit=limit, eu_limit=eu_limit, include_eu=include_eu)
         logger.info("FR/EU tender polling finished: %s", result)
         return result
     except Exception as exc:

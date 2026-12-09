@@ -40,6 +40,7 @@ class CompanyProfileSchema(BaseModel):
     include_eu: bool = True
     min_suitability_score: int = 50
     excluded_criteria: list[str] = Field(default_factory=list)
+    last_fr_eu_sync_at: datetime | None = None
 
 
 class TenderNoticeOut(BaseModel):

@@ -40,6 +40,7 @@ class CompanyProfile(Base):
     include_all_france: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     include_eu: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     min_suitability_score: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
+    last_fr_eu_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

@@ -41,6 +41,7 @@ export function VeilleFeed({
   const locale = lang === "fr" ? "fr-FR" : "en-GB";
   const [tenders, setTenders] = useState<TenderNotice[]>([]);
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
+  const lastSyncAt = profile?.last_fr_eu_sync_at;
   const [deptsInput, setDeptsInput] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [cpvInput, setCpvInput] = useState("");
@@ -139,12 +140,17 @@ export function VeilleFeed({
         inserted: number;
         updated: number;
         filtered_out: number;
+        ted_failed: boolean;
       }>("/tenders/sync", {
         method: "POST",
         body: JSON.stringify({ limit: 40, eu_limit: 30, include_eu: true, async_mode: false }),
       });
       setCurrentPage(1);
       await loadAll(regionFilter, minScoreFilter);
+      if (res.ted_failed) {
+        setMessage(t.syncPartial);
+        return;
+      }
       setMessage(
         lang === "en"
           ? `FR & EU sync complete: ${res.fr_fetched} France + ${res.eu_fetched} EU analyzed → ${res.inserted} new, ${res.updated} updated (${res.filtered_out} out-of-scope filtered).`
@@ -850,6 +856,26 @@ export function VeilleFeed({
               {syncing ? t.syncingBtn : t.syncBtn}
             </button>
           </div>
+          {profile && (
+            <p className="mt-1.5 text-[11px] text-slate-600" role="status">
+              {lastSyncAt ? (
+                <>
+                  {t.lastSync}{" · "}
+                  <time dateTime={lastSyncAt}>
+                    {new Date(lastSyncAt).toLocaleString(locale, {
+                      timeZone: "Europe/Paris",
+                      year: "numeric",
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      timeZoneName: "short",
+                    })}
+                  </time>
+                </>
+              ) : t.noSyncRecorded}
+            </p>
+          )}
 
           {showFilters && profile && (
             <form onSubmit={handleSaveProfile} className="mt-3 space-y-2.5 border-t border-slate-100 pt-3">

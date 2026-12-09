@@ -21,6 +21,7 @@ export interface CompanyProfile {
   include_eu: boolean;
   min_suitability_score: number;
   excluded_criteria?: string[];
+  last_fr_eu_sync_at?: string | null;
 }
 
 export interface TenderTranslation {
