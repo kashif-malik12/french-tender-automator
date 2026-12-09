@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Archive,
   Building2,
@@ -68,6 +68,7 @@ export function VeilleFeed({
   const [message, setMessage] = useState<string | null>(null);
   const [enrichingIds, setEnrichingIds] = useState<number[]>([]);
   const [expandedTenderId, setExpandedTenderId] = useState<number | null>(null);
+  const lastExpandedPosition = useRef<{ id: number; index: number } | null>(null);
   const [unseenIndex, setUnseenIndex] = useState<number>(0);
   const attemptedEnrichRef = useRef<Set<string>>(new Set());
 
@@ -278,9 +279,6 @@ export function VeilleFeed({
                           ? favBasePool.filter(isRejectedItem)
                           : favBasePool;
 
-  const expandedTender =
-    expandedTenderId !== null ? tenders.find((item) => item.id === expandedTenderId) ?? null : null;
-
   const sortedVisible = [...visibleTenders].sort((a, b) => {
     if (sortMode === "post_desc") {
       return (b.publication_date || "").localeCompare(a.publication_date || "");
@@ -306,9 +304,8 @@ export function VeilleFeed({
     return (a.deadline_date || "9999").localeCompare(b.deadline_date || "9999");
   });
 
-  const expandedIndex = expandedTender
-    ? sortedVisible.findIndex((item) => item.id === expandedTender.id)
-    : -1;
+  const expandedIndex = sortedVisible.findIndex((item) => item.id === expandedTenderId);
+  const expandedTender = sortedVisible[expandedIndex];
   const hasPrevExpanded = expandedIndex > 0;
   const hasNextExpanded = expandedIndex >= 0 && expandedIndex < sortedVisible.length - 1;
   const expandedEffectiveStatus = expandedTender
@@ -323,6 +320,24 @@ export function VeilleFeed({
       expandedEffectiveStatus === "rejected" ||
       (expandedTender.has_workspace && isExpired(expandedTender))
     : false;
+
+  useLayoutEffect(() => {
+    if (expandedTenderId === null) {
+      lastExpandedPosition.current = null;
+      return;
+    }
+    if (expandedIndex >= 0) {
+      lastExpandedPosition.current = { id: expandedTenderId, index: expandedIndex };
+      return;
+    }
+
+    const previous = lastExpandedPosition.current;
+    if (previous?.id === expandedTenderId) {
+      // A filtered-out tender leaves the next item at its old position.
+      const next = sortedVisible[Math.min(previous.index, sortedVisible.length - 1)];
+      setExpandedTenderId(next?.id ?? null);
+    }
+  }, [expandedIndex, expandedTenderId, sortedVisible]);
 
   useEffect(() => {
     if (expandedTenderId === null) return;
