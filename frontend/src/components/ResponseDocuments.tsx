@@ -16,10 +16,11 @@ interface Props {
   locked: boolean;
   onChange: (workspace: TenderWorkspace) => void;
   onBack: () => void;
+  onViewDce: () => void;
   onContinue: () => void;
 }
 
-export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, onChange, onBack, onContinue }: Props) {
+export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, onChange, onBack, onViewDce, onContinue }: Props) {
   const t = (en: string, fr: string) => lang === "fr" ? fr : en;
   const labels = UI_TEXT[lang];
   const checklist = displayWorkspace.compliance_checklist;
@@ -239,37 +240,42 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
   return (
     <section id="documents" className="space-y-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
       <header className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xl font-semibold text-slate-950">{t("Documents & requirements", "Pièces et exigences")}</h3>
-          <span className={"rounded-full px-2.5 py-1 text-xs font-medium " +
-            (confirmed ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-700")}>
-            {confirmed ? t("List confirmed", "Liste confirmée") : t("List awaiting review", "Liste à vérifier")}
-          </span>
-        </div>
-        <p className="text-sm text-slate-600">{t(
-          "Compare the list with the buyer’s consultation rules (RC). Expand a requirement to verify it and link its evidence.",
-          "Comparez la liste avec le règlement de consultation (RC). Ouvrez une exigence pour la vérifier et y associer son justificatif."
+        <h3 className="text-xl font-semibold text-slate-950">{t("Review the buyer’s requirements", "Vérifier les exigences de l’acheteur")}</h3>
+        <p className="text-sm text-slate-700">{t(
+          "Compare the list below with the buyer’s consultation rules (RC). Add anything missing, then confirm the list.",
+          "Comparez la liste ci-dessous avec le règlement de consultation (RC). Ajoutez les exigences manquantes, puis confirmez la liste."
         )}</p>
-        <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" aria-live="polite">
-          {t("Required items ready", "Exigences obligatoires prêtes")} <strong className="ml-1 text-slate-950">{readyCount} / {mandatory.length}</strong>
-        </p>
+        {!confirmed && workspace.dce_files.length > 0 && !workspace.dce_files.some((file) => file.role === "RC") && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{t(
+            "The uploaded files have no identified RC. Check the buyer’s portal for the full consultation rules before confirming.",
+            "Aucun RC n’a été identifié dans les fichiers importés. Consultez le règlement complet sur le profil acheteur avant de confirmer."
+          )}</p>
+        )}
+        <button type="button" className="text-sm font-medium text-blue-800 underline" onClick={onViewDce}>
+          {t("View DCE analysis in Step 1", "Voir l’analyse du DCE à l’étape 1")}
+        </button>
       </header>
 
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {busy && <p role="status" className="text-sm text-slate-600">{t("Working…", "Traitement en cours…")}</p>}
 
-      <div className="space-y-4">
-        <div className="space-y-2">
-          <h4 className="text-sm font-semibold text-slate-900">{t("Required", "Obligatoires")}</h4>
-          {mandatory.length > 0 ? mandatory.map(renderRequirement) :
-            <p className="text-sm text-slate-600">{t("No required items on the list yet.", "Aucune exigence obligatoire dans la liste.")}</p>}
-        </div>
-        {optional.length > 0 && (
-          <div className="space-y-2">
-            <h4 className="text-sm font-semibold text-slate-900">{t("Optional", "Facultatives")}</h4>
-            {optional.map(renderRequirement)}
-          </div>
-        )}
+      <div className="space-y-3">
+        {checklist.length ? (
+          <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200">
+            {[...mandatory, ...optional].map((item) => (
+              <li key={item.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <p className="min-w-[12ch] flex-1 break-words text-sm font-medium text-slate-900">{item.item}</p>
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
+                    {item.mandatory ? t("Required", "Obligatoire") : t("Optional", "Facultative")}
+                  </span>
+                </div>
+                {item.notes && <p className="mt-1 whitespace-pre-line text-sm text-slate-700">{item.notes}</p>}
+                {item.source && <p className="mt-1 break-words text-xs text-slate-500">{item.source}</p>}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-sm text-slate-600">{t("There are no requirements on the list yet.", "La liste ne contient encore aucune exigence.")}</p>}
         {!locked && (
           <details className="rounded-xl border border-slate-200 p-3">
             <summary className="cursor-pointer text-sm font-semibold text-blue-800">{t("Add a requirement", "Ajouter une exigence")}</summary>
@@ -298,14 +304,6 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
         )}
       </div>
 
-      {unassigned.length > 0 && (
-        <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
-          <h4 className="text-sm font-semibold text-amber-950">{t("Unassigned attachments", "Pièces jointes sans exigence")}</h4>
-          <p className="text-sm text-amber-900">{t("Download and reattach these files to the appropriate requirement.", "Téléchargez ces fichiers puis joignez-les à l’exigence correspondante.")}</p>
-          <ul className="space-y-2">{unassigned.map(renderFile)}</ul>
-        </div>
-      )}
-
       {flags.length > 0 && (
         <details className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
           <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold text-amber-950 [&::-webkit-details-marker]:hidden">
@@ -326,10 +324,10 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
 
       <footer className="space-y-3 border-t border-slate-200 pt-4">
         {!locked && (
-          <p className="text-sm text-slate-600">
-            {!approved ? t("Approve GO in Step 2 to attach evidence and continue.", "Approuvez GO à l’étape 2 pour joindre des justificatifs et continuer.")
-              : !confirmed ? t("Confirm that the list matches the RC. You can add outstanding evidence before submission.", "Confirmez que la liste correspond au RC. Vous pourrez joindre les justificatifs manquants avant le dépôt.")
-              : t("You can return here to verify items or attach outstanding evidence.", "Vous pouvez revenir ici pour vérifier les exigences ou joindre les justificatifs manquants.")}
+          <p className="text-sm text-slate-700">
+            {!approved ? t("Approve GO in Step 2 to continue.", "Approuvez GO à l’étape 2 pour continuer.")
+              : !confirmed ? t("Once the list matches the RC, confirm it and start writing your response. You can attach files later.", "Une fois la liste conforme au RC, confirmez-la pour rédiger votre réponse. Vous pourrez joindre les fichiers plus tard.")
+              : t("List confirmed. You can continue writing your response.", "Liste confirmée. Vous pouvez poursuivre la rédaction de votre réponse.")}
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -351,11 +349,33 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
                 });
               }}>
               {confirmed || locked ? t("Continue to Response", "Continuer vers la réponse")
-                : t("Confirm list & continue", "Confirmer la liste et continuer")}
+                : t("Confirm list & start response", "Confirmer la liste et commencer la réponse")}
             </button>
           </div>
         </div>
       </footer>
+
+      {(checklist.length > 0 || unassigned.length > 0) && (
+        <details className="group/evidence rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
+            {t("Attachments and verification", "Justificatifs et vérification")}
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 group-open/evidence:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="mt-4 space-y-3">
+            <p className="text-sm text-slate-700" aria-live="polite">
+              {t("Required items ready for submission", "Exigences obligatoires prêtes pour le dépôt")} <strong>{readyCount} / {mandatory.length}</strong>
+            </p>
+            {[...mandatory, ...optional].map(renderRequirement)}
+            {unassigned.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+                <h4 className="text-sm font-semibold text-amber-950">{t("Unassigned attachments", "Pièces jointes sans exigence")}</h4>
+                <p className="text-sm text-amber-900">{t("Download and reattach these files to the appropriate requirement.", "Téléchargez ces fichiers puis joignez-les à l’exigence correspondante.")}</p>
+                <ul className="space-y-2">{unassigned.map(renderFile)}</ul>
+              </div>
+            )}
+          </div>
+        </details>
+      )}
     </section>
   );
 }

@@ -862,6 +862,7 @@ export function WorkspaceView({
               locked={isCurrentLocked}
               onChange={handleWorkspaceChange}
               onBack={() => setActiveStage(2)}
+              onViewDce={() => setActiveStage(1)}
               onContinue={() => setActiveStage(4)}
             />
           )}
