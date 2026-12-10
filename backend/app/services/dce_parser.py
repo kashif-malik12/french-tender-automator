@@ -68,9 +68,12 @@ class ParsedDocument:
 
 
 def classify_dce_role(filename: str, text_preview: str) -> str:
-    """Classify a DCE file as RC, CCTP, CCAP, BPU, DPGF, or OTHER."""
+    """Classify a DCE file as RC, AE, CCTP, CCAP, BPU, DPGF, or OTHER."""
     haystack_name = filename.lower()
     haystack_text = text_preview[:4000].lower()
+    stem = Path(haystack_name).stem.replace("-", "_").replace(" ", "_")
+    if "_ae_" in f"_{stem}_" or "acte_engagement" in stem or "acte_d_engagement" in stem:
+        return "AE"
 
     for role, patterns in ROLE_KEYWORDS.items():
         if any(p in haystack_name for p in patterns):

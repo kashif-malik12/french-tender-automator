@@ -191,17 +191,23 @@ def generate_decision_brief(
     if flow.get("decision") == "approve" or workspace_lock_reason(ws, notice):
         return _with_en_translations(db, [ws])[0]
 
-    chunks = list(
-        db.execute(
+    excerpts = []
+    for role, limit in (("RC", 17), ("CCTP", 26), ("CCAP", 8)):
+        chunks = db.scalars(
             select(DocumentChunk)
-            .where(DocumentChunk.tender_workspace_id == ws.id)
-            .order_by(DocumentChunk.id.asc())
-            .limit(24)
-        )
-        .scalars()
-        .all()
-    )
-    excerpts = [f"[{c.document_role}] {c.content}" for c in chunks if c.content]
+            .where(DocumentChunk.tender_workspace_id == ws.id, DocumentChunk.document_role == role)
+            .order_by(DocumentChunk.id)
+        ).all()
+        if len(chunks) > limit:
+            indexes = {i * (len(chunks) - 1) // (limit - 1) for i in range(limit)}
+            chunks = [chunk for i, chunk in enumerate(chunks) if i in indexes]
+        excerpts.extend(f"[{role}] {chunk.content}" for chunk in chunks if chunk.content)
+    if not excerpts:
+        chunks = db.scalars(
+            select(DocumentChunk).where(DocumentChunk.tender_workspace_id == ws.id)
+            .order_by(DocumentChunk.id).limit(24)
+        ).all()
+        excerpts = [f"[{chunk.document_role}] {chunk.content}" for chunk in chunks if chunk.content]
     if not excerpts:
         return _with_en_translations(db, [ws])[0]
 
@@ -277,7 +283,7 @@ def update_workspace(
     payload: WorkspaceUpdateRequest,
     db: Session = Depends(get_db),
 ) -> TenderWorkspace:
-    ws = db.get(TenderWorkspace, workspace_id)
+    ws = db.get(TenderWorkspace, workspace_id, with_for_update=True)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
@@ -297,7 +303,13 @@ def update_workspace(
         old_scope = [{k: v for k, v in item.items() if k != "checked"} for item in ws.compliance_checklist]
         new_scope = [{k: v for k, v in item.items() if k != "checked"} for item in payload.compliance_checklist]
         if new_scope != old_scope:
-            ws.response_workflow = {**(ws.response_workflow or {}), "requirements_reviewed": False}
+            flow = {**(ws.response_workflow or {}), "requirements_reviewed": False}
+            ids = {item.get("id") for item in payload.compliance_checklist}
+            if isinstance(flow.get("generated_items"), dict):
+                flow["generated_items"] = {
+                    item_id: kind for item_id, kind in flow["generated_items"].items() if item_id in ids
+                }
+            ws.response_workflow = flow
         ws.compliance_checklist = payload.compliance_checklist
     if payload.memoire_sections is not None:
         ws.memoire_sections = payload.memoire_sections

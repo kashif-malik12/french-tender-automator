@@ -31,6 +31,9 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
   const documents = (flow.documents ?? []).filter((doc) => doc.kind === "response");
   const mandatory = checklist.filter((item) => item.mandatory);
   const optional = checklist.filter((item) => !item.mandatory);
+  const ordered = [...mandatory, ...optional];
+  const bidDocuments = ordered.filter((item) => item.kind !== "rule");
+  const bidRules = ordered.filter((item) => item.kind === "rule");
   const unassigned = documents.filter((doc) => !checklist.some((item) => item.id === doc.requirement_id));
   const workspacePath = "/workspaces/" + workspace.id;
   const responsePath = workspacePath + "/response";
@@ -51,8 +54,6 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
     const deadlineRecorded = item.id === "chk-rc-deadline" && Boolean(flow.approved_deadline);
     return { files, draft, deadlineRecorded, hasEvidence: files.length > 0 || Boolean(draftReady) || deadlineRecorded };
   }
-
-  const readyCount = mandatory.filter((item) => item.checked && evidenceFor(item).hasEvidence).length;
 
   async function act(run: () => Promise<void>) {
     setBusy(true);
@@ -132,8 +133,10 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
 
   function renderRequirement(item: ChecklistItem) {
     const { files, draft, deadlineRecorded, hasEvidence } = evidenceFor(item);
-    const ready = item.checked && hasEvidence;
+    const rule = item.kind === "rule";
+    const ready = item.checked && (rule || hasEvidence);
     const status = ready ? t("Ready", "Prêt")
+      : rule ? t("To verify", "À vérifier")
       : hasEvidence ? t("Needs verification", "À vérifier")
       : draft ? t("Draft pending", "Brouillon à préparer")
       : t("Evidence missing", "Justificatif manquant");
@@ -144,14 +147,18 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
           <FileText className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
           <div className="min-w-[12ch] flex-1">
             <p className="break-words text-sm font-semibold text-slate-900">{item.item}</p>
-            {item.source && <p className="mt-0.5 break-words text-xs text-slate-500">{item.source}</p>}
+            <div className="mt-1 space-y-1 text-xs text-slate-600">
+              <p>{item.mandatory ? t("Required", "Obligatoire") : t("Optional", "Facultatif")}</p>
+              {item.file_location && <p className="break-words"><strong>{t("Where to find it", "Où le trouver")}</strong> · {item.file_location}</p>}
+              {item.notes && <p className="whitespace-pre-line text-sm text-slate-700">{item.notes}</p>}
+              {item.source && <p className="break-words">{t("Source", "Source")} · {item.source}</p>}
+            </div>
           </div>
           <span className={"rounded-full px-2.5 py-1 text-xs font-medium " +
             (ready ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900")}>{status}</span>
           <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 group-open:rotate-180" aria-hidden="true" />
         </summary>
         <div className="space-y-3 border-t border-slate-200 bg-slate-50/60 px-4 py-4">
-          {item.notes && <p className="whitespace-pre-line text-sm text-slate-700">{item.notes}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
               <input type="checkbox" className="h-4 w-4 accent-blue-800" checked={item.checked} disabled={locked || busy}
@@ -163,11 +170,21 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
               {t("Verified against the DCE", "Vérifié avec le DCE")}
             </label>
             {!locked && (
-              <button type="button" className="text-sm font-medium text-blue-800 underline disabled:opacity-50" disabled={busy}
-                onClick={() => act(() => saveChecklist(workspace.compliance_checklist.map((row) =>
-                  row.id === item.id ? { ...row, mandatory: !row.mandatory, checked: false } : row)))}>
-                {item.mandatory ? t("Mark optional", "Rendre facultatif") : t("Mark required", "Rendre obligatoire")}
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="text-sm font-medium text-blue-800 underline disabled:opacity-50" disabled={busy}
+                  onClick={() => act(() => saveChecklist(workspace.compliance_checklist.map((row) =>
+                    row.id === item.id ? { ...row, mandatory: !row.mandatory, checked: false } : row)))}>
+                  {item.mandatory ? t("Mark optional", "Rendre facultatif") : t("Mark required", "Rendre obligatoire")}
+                </button>
+                <button type="button" className="text-sm font-medium text-rose-700 underline disabled:opacity-50" disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(t("Delete this requirement from the checklist?", "Supprimer cette exigence de la liste ?"))) {
+                      void act(() => saveChecklist(workspace.compliance_checklist.filter((row) => row.id !== item.id)));
+                    }
+                  }}>
+                  {t("Delete requirement", "Supprimer l’exigence")}
+                </button>
+              </div>
             )}
           </div>
           {item.id === "chk-rc-deadline" && (
@@ -177,7 +194,7 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
             </p>
           )}
           {files.length > 0 && <ul className="space-y-2">{files.map(renderFile)}</ul>}
-          {(draft || (approved && !locked)) && (
+          {(draft || (!rule && approved && !locked)) && (
             <label className="block space-y-1 text-sm font-medium text-slate-700">
               <span>{t("Linked response draft", "Brouillon de réponse associé")}</span>
               <select className={field} value={draft ?? ""} disabled={busy || locked}
@@ -194,7 +211,7 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
               </select>
             </label>
           )}
-          {approved && !locked && (
+          {!rule && approved && !locked && (
             <div className="space-y-2">
               <div className="flex flex-wrap items-end gap-3">
                 <label className="block min-w-0 flex-1 space-y-1 text-sm font-medium text-slate-700">
@@ -242,8 +259,8 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
       <header className="space-y-2">
         <h3 className="text-xl font-semibold text-slate-950">{t("Review the buyer’s requirements", "Vérifier les exigences de l’acheteur")}</h3>
         <p className="text-sm text-slate-700">{t(
-          "Compare the list below with the buyer’s consultation rules (RC). Add anything missing, then confirm the list.",
-          "Comparez la liste ci-dessous avec le règlement de consultation (RC). Ajoutez les exigences manquantes, puis confirmez la liste."
+          "Check the bid documents against the consultation rules (RC). Open an item to verify it or attach its completed file.",
+          "Comparez les pièces de l’offre au règlement de consultation (RC). Ouvrez une pièce pour la vérifier ou joindre le fichier complété."
         )}</p>
         {!confirmed && workspace.dce_files.length > 0 && !workspace.dce_files.some((file) => file.role === "RC") && (
           <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{t(
@@ -260,22 +277,18 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
       {busy && <p role="status" className="text-sm text-slate-600">{t("Working…", "Traitement en cours…")}</p>}
 
       <div className="space-y-3">
-        {checklist.length ? (
-          <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200">
-            {[...mandatory, ...optional].map((item) => (
-              <li key={item.id} className="px-4 py-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="min-w-[12ch] flex-1 break-words text-sm font-medium text-slate-900">{item.item}</p>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
-                    {item.mandatory ? t("Required", "Obligatoire") : t("Optional", "Facultative")}
-                  </span>
-                </div>
-                {item.notes && <p className="mt-1 whitespace-pre-line text-sm text-slate-700">{item.notes}</p>}
-                {item.source && <p className="mt-1 break-words text-xs text-slate-500">{item.source}</p>}
-              </li>
-            ))}
-          </ul>
-        ) : <p className="text-sm text-slate-600">{t("There are no requirements on the list yet.", "La liste ne contient encore aucune exigence.")}</p>}
+        {bidDocuments.length ? (
+          <div className="space-y-2">
+            <h4 className="text-sm font-semibold text-slate-900">{t("Documents to prepare", "Pièces à préparer")}</h4>
+            {bidDocuments.map(renderRequirement)}
+          </div>
+        ) : <p className="text-sm text-slate-600">{t("No bid documents are listed yet.", "Aucune pièce d’offre n’est encore listée.")}</p>}
+        {bidRules.length > 0 && (
+          <div className="space-y-2">
+            <h4 className="text-sm font-semibold text-slate-900">{t("Bidding and delivery rules", "Règles de candidature et d’exécution")}</h4>
+            {bidRules.map(renderRequirement)}
+          </div>
+        )}
         {!locked && (
           <details className="rounded-xl border border-slate-200 p-3">
             <summary className="cursor-pointer text-sm font-semibold text-blue-800">{t("Add a requirement", "Ajouter une exigence")}</summary>
@@ -322,6 +335,14 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
         </details>
       )}
 
+      {unassigned.length > 0 && (
+        <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+          <h4 className="text-sm font-semibold text-amber-950">{t("Unassigned attachments", "Pièces jointes sans exigence")}</h4>
+          <p className="text-sm text-amber-900">{t("Download and reattach these files to the appropriate requirement.", "Téléchargez ces fichiers puis joignez-les à l’exigence correspondante.")}</p>
+          <ul className="space-y-2">{unassigned.map(renderFile)}</ul>
+        </div>
+      )}
+
       <footer className="space-y-3 border-t border-slate-200 pt-4">
         {!locked && (
           <p className="text-sm text-slate-700">
@@ -355,27 +376,6 @@ export function ResponseDocuments({ lang, workspace, displayWorkspace, locked, o
         </div>
       </footer>
 
-      {(checklist.length > 0 || unassigned.length > 0) && (
-        <details className="group/evidence rounded-xl border border-slate-200 bg-slate-50 p-4">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
-            {t("Attachments and verification", "Justificatifs et vérification")}
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 group-open/evidence:rotate-180" aria-hidden="true" />
-          </summary>
-          <div className="mt-4 space-y-3">
-            <p className="text-sm text-slate-700" aria-live="polite">
-              {t("Required items ready for submission", "Exigences obligatoires prêtes pour le dépôt")} <strong>{readyCount} / {mandatory.length}</strong>
-            </p>
-            {[...mandatory, ...optional].map(renderRequirement)}
-            {unassigned.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
-                <h4 className="text-sm font-semibold text-amber-950">{t("Unassigned attachments", "Pièces jointes sans exigence")}</h4>
-                <p className="text-sm text-amber-900">{t("Download and reattach these files to the appropriate requirement.", "Téléchargez ces fichiers puis joignez-les à l’exigence correspondante.")}</p>
-                <ul className="space-y-2">{unassigned.map(renderFile)}</ul>
-              </div>
-            )}
-          </div>
-        </details>
-      )}
     </section>
   );
 }

@@ -34,10 +34,10 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   const [submittedAt, setSubmittedAt] = useState("");
   const [briefLoading, setBriefLoading] = useState(false);
   const path = `/workspaces/${workspace.id}/response`;
-  const brief = flow.go_no_go_brief?.[lang];
+  const brief = flow.go_no_go_brief?.[lang] ?? flow.go_no_go_brief?.fr ?? flow.go_no_go_brief?.en;
 
   useEffect(() => {
-    if (approved || !workspace.dce_files.length || brief?.actual_work || briefLoading) return;
+    if (approved || !workspace.dce_files.length || flow.go_no_go_brief?.[lang]?.actual_work || briefLoading) return;
     let cancelled = false;
     setBriefLoading(true);
     apiFetch<TenderWorkspace>(`/workspaces/${workspace.id}/decision-brief?lang=${lang}`, {
@@ -177,9 +177,20 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
             {brief.verdict_reason && <span className="font-medium text-slate-800">{brief.verdict_reason}</span>}
           </div>
           <div>
-            <div className="font-bold text-slate-900">{t("What the actual work is", "Travaux et prestations demandés")}</div>
-            <p className="mt-0.5 leading-relaxed text-slate-700">{brief.actual_work}</p>
+            <h4 className="text-sm font-bold text-slate-900">{t("Contract at a glance", "Le marché en bref")}</h4>
+            <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-700">{brief.actual_work}</p>
           </div>
+          {([
+            [t("What you would deliver", "Prestations à assurer"), brief.delivery_plan],
+            [t("What to prepare for the bid", "Pièces et points à préparer pour l’offre"), brief.bid_priorities],
+          ] as const).map(([title, lines]) => lines?.length ? (
+            <div key={title} className="border-t border-indigo-100 pt-2">
+              <h4 className="text-sm font-bold text-slate-900">{title}</h4>
+              <ul className="mt-1 list-disc space-y-1 pl-4 text-sm leading-relaxed text-slate-700">
+                {lines.map((line, index) => <li key={index}>{line}</li>)}
+              </ul>
+            </div>
+          ) : null)}
           {brief.fit_for_tradister && (
             <div>
               <div className="font-bold text-slate-900">{t("Can TRADISTER deliver it?", "Adéquation pour TRADISTER")}</div>
@@ -194,6 +205,11 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
               </ul>
             </div>
           )}
+          {brief.sources?.length ? (
+            <p className="border-t border-indigo-100 pt-2 text-slate-600">
+              {t("DCE sources", "Sources du DCE")} · {brief.sources.join(" · ")}
+            </p>
+          ) : null}
         </div>
       ) : briefLoading && !isDecisionLocked ? (
         <p className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 text-xs text-indigo-800">

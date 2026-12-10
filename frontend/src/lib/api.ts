@@ -88,6 +88,8 @@ export interface ChecklistItem {
   checked: boolean;
   human_review_required: boolean;
   notes?: string;
+  kind?: "document" | "rule";
+  file_location?: string;
 }
 
 export interface MemoireCitation {
@@ -159,6 +161,9 @@ export interface TenderWorkspace {
         actual_work?: string;
         fit_for_tradister?: string;
         dealbreakers?: string[];
+        delivery_plan?: string[];
+        bid_priorities?: string[];
+        sources?: string[];
       }
     >;
     en_translations?: {

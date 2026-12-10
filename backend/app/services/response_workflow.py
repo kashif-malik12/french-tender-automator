@@ -61,6 +61,7 @@ def response_blockers(ws: TenderWorkspace) -> list[str]:
     if flow.get("approved_deadline"):
         covered.add("chk-rc-deadline")
     for item in ws.compliance_checklist or []:
-        if item.get("mandatory") and (not item.get("checked") or item.get("id") not in covered):
+        evidence_missing = item.get("kind") != "rule" and item.get("id") not in covered
+        if item.get("mandatory") and (not item.get("checked") or evidence_missing):
             issues.append("Missing or unverified: " + str(item.get("item", item.get("id"))))
     return issues
