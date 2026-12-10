@@ -117,6 +117,8 @@ def update_response(workspace_id: int, body: ResponseUpdate, db: Session = Depen
         return save(db, ws, {**flow, **values})
     require_workspace_editable(db, ws)
     require_editable(flow)
+    if flow.get("decision") == "approve" and {"decision", "decision_notes", "eligibility"}.intersection(values):
+        raise HTTPException(409, "The approved GO decision is read-only.")
     if values.get("decision") == "approve" and (not ws.dce_files or (values.get("eligibility") or flow.get("eligibility")) != "verified" or not (values.get("decision_notes") or flow.get("decision_notes") or "").strip()):
         raise HTTPException(400, "Add a DCE and the reasons for approval first.")
     if body.approved_deadline and body.approved_deadline.tzinfo is None:

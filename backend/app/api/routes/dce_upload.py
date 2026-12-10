@@ -188,7 +188,7 @@ def generate_decision_brief(
     if not force and isinstance(briefs.get(lang), dict) and briefs[lang].get("actual_work"):
         return _with_en_translations(db, [ws])[0]
     notice = db.get(TenderNotice, ws.tender_notice_id) if ws.tender_notice_id else None
-    if workspace_lock_reason(ws, notice):
+    if flow.get("decision") == "approve" or workspace_lock_reason(ws, notice):
         return _with_en_translations(db, [ws])[0]
 
     chunks = list(
@@ -208,11 +208,13 @@ def generate_decision_brief(
     profile = get_or_create_company_profile(db)
     brief = LlmAnalyzer().generate_go_no_go_brief(excerpts, profile, lang=lang)
     if brief:
-        briefs[lang] = brief
-        flow["go_no_go_brief"] = briefs
-        ws.response_workflow = flow
-        db.commit()
-        db.refresh(ws)
+        db.refresh(ws, with_for_update=True)
+        flow = dict(ws.response_workflow or {})
+        if flow.get("decision") != "approve":
+            flow["go_no_go_brief"] = {**(flow.get("go_no_go_brief") or {}), lang: brief}
+            ws.response_workflow = flow
+            db.commit()
+            db.refresh(ws)
     return _with_en_translations(db, [ws])[0]
 
 
@@ -262,8 +264,8 @@ def translate_workspace_en(
     }
     translated = LlmAnalyzer().translate_workspace_to_en(payload)
     if translated:
-        flow["en_translations"] = translated
-        ws.response_workflow = flow
+        db.refresh(ws, with_for_update=True)
+        ws.response_workflow = {**(ws.response_workflow or {}), "en_translations": translated}
         db.commit()
         db.refresh(ws)
     return _with_en_translations(db, [ws])[0]

@@ -19,6 +19,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
 }) {
   const t = (en: string, fr: string) => lang === "fr" ? fr : en;
   const flow = workspace.response_workflow ?? {};
+  const approved = flow.decision === "approve";
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string[]>([]);
   const [bibliography, setBibliography] = useState<KnowledgeDocument[]>([]);
@@ -42,7 +43,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   const brief = flow.go_no_go_brief?.[lang];
 
   useEffect(() => {
-    if (!workspace.dce_files.length || brief?.actual_work || briefLoading) return;
+    if (approved || !workspace.dce_files.length || brief?.actual_work || briefLoading) return;
     let cancelled = false;
     setBriefLoading(true);
     apiFetch<TenderWorkspace>(`/workspaces/${workspace.id}/decision-brief?lang=${lang}`, {
@@ -58,7 +59,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
     return () => {
       cancelled = true;
     };
-  }, [workspace.id, workspace.dce_files.length, lang]);
+  }, [workspace.id, workspace.dce_files.length, lang, approved]);
   const formatCet = (utcLocal: string) => {
     if (!utcLocal) return "";
     const d = new Date(utcLocal + "Z");
@@ -79,7 +80,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
       workspace.tender_status === "rejected" ||
       flow.decision === "reject"
   );
-  const approved = flow.decision === "approve";
+  const isDecisionLocked = isLocked || approved;
   const hasDce = workspace.dce_files.length > 0;
   const approvalNotes = notes.trim();
   const savedDecision = approved ? "GO" : flow.decision === "reject" ? "NO-GO" : "REVIEW";
@@ -124,10 +125,10 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
     {activeStage === 2 && <section className={panel} id="decision">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">GO / NO-GO</h3>
-        {workspace.dce_files.length > 0 && (
+        {!isDecisionLocked && hasDce && (
           <button
             type="button"
-            disabled={briefLoading || isLocked}
+            disabled={briefLoading || busy}
             onClick={() => act(async () => {
               setBriefLoading(true);
               try {
@@ -200,7 +201,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
             </div>
           )}
         </div>
-      ) : briefLoading ? (
+      ) : briefLoading && !isDecisionLocked ? (
         <p className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 text-xs text-indigo-800">
           {t("Generating work & fit decision brief from DCE...", "Génération de l'analyse d'adéquation depuis le DCE...")}
         </p>
@@ -209,13 +210,15 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
       <label className="block space-y-1 text-sm font-medium">
         <span>{t("Decision notes", "Motif de la décision")}</span>
         <textarea
-          className={field + " w-full"} rows={3} maxLength={4000} value={notes}
-          disabled={isLocked || busy} onChange={(e) => setNotes(e.target.value)}
-          aria-describedby={isLocked ? undefined : "approval-requirements"}
+          className={field + " w-full"} rows={3} maxLength={4000}
+          value={isDecisionLocked ? flow.decision_notes ?? "" : notes}
+          readOnly={isDecisionLocked} disabled={busy} onChange={(e) => setNotes(e.target.value)}
+          aria-describedby={isDecisionLocked ? undefined : "approval-requirements"}
           placeholder={t("Summarize why you can bid and cite the relevant DCE section.", "Expliquez pourquoi vous pouvez répondre et citez la section pertinente du DCE.")}
         />
       </label>
-      {!isLocked && (
+      {approved && <p className="text-sm text-slate-600">{t("The approved decision is read-only.", "La décision approuvée est en lecture seule.")}</p>}
+      {!isDecisionLocked && (
         <div className="space-y-2">
           <div id="approval-requirements" className="space-y-1 text-sm text-slate-700">
             <p>{t(
