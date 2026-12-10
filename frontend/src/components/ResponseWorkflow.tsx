@@ -26,7 +26,6 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   const [knowledgeId, setKnowledgeId] = useState("");
   const [generatedKind, setGeneratedKind] = useState<"technical" | "administrative">("technical");
   const [notes, setNotes] = useState(flow.decision_notes || "");
-  const [eligibility, setEligibility] = useState(flow.eligibility || "unknown");
   const [draft, setDraft] = useState(flow.admin_draft || "");
   const [deadline, setDeadline] = useState(flow.approved_deadline?.slice(0, 16) || "");
   const [localCost, setLocalCost] = useState({
@@ -81,13 +80,15 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
       flow.decision === "reject"
   );
   const approved = flow.decision === "approve";
-  const recommendation = eligibility === "failed" ? "NO-GO" : eligibility === "verified" && flow.requirements_reviewed ? "GO" : "REVIEW";
+  const hasDce = workspace.dce_files.length > 0;
+  const approvalNotes = notes.trim();
+  const savedDecision = approved ? "GO" : flow.decision === "reject" ? "NO-GO" : "REVIEW";
 
   async function act(run: () => Promise<void>) {
     setBusy(true);
     setFeedback([]);
     try { await run(); }
-    catch (error) { setFeedback([String(error)]); }
+    catch (error) { setFeedback([error instanceof Error ? error.message : String(error)]); }
     finally { setBusy(false); }
   }
 
@@ -122,7 +123,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   return <div className="space-y-4">
     {activeStage === 2 && <section className={panel} id="decision">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">GO / NO-GO · {flow.evidence?.length || workspace.dce_files.length ? recommendation : t("DCE required","DCE requis")}</h3>
+        <h3 className="font-semibold">GO / NO-GO</h3>
         {workspace.dce_files.length > 0 && (
           <button
             type="button"
@@ -205,17 +206,53 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
         </p>
       ) : null}
       {(flow.evidence ?? []).length > 0 && <details className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-sm"><summary className="cursor-pointer font-medium text-slate-800">{t("Evidence from the DCE","Extraits du DCE")} ({flow.evidence?.length})</summary><ul className="mt-2 max-h-56 space-y-2 overflow-y-auto pt-1">{flow.evidence?.map((line, i) => <li key={i} className="text-xs"><b>{line.role} · {line.file}</b><div className="text-slate-600">{line.excerpt}</div></li>)}</ul></details>}
-      <label className="block text-sm">{t("Mandatory eligibility","Éligibilité obligatoire")} <select disabled={isLocked} className={field} value={eligibility} onChange={e=>setEligibility(e.target.value)}>
-        <option value="unknown">{t("Unverified","Non vérifiée")}</option><option value="verified">{t("Verified by reviewer","Vérifiée par le relecteur")}</option><option value="failed">{t("Mandatory failure","Exigence obligatoire non satisfaite")}</option>
-      </select></label>
-      <textarea className={field + " w-full"} rows={3} value={notes} disabled={isLocked} onChange={e=>setNotes(e.target.value)} placeholder={t("Decision and supporting evidence","Décision et justificatifs")}/>
-      {!isLocked && <div className="flex flex-wrap gap-2">{(["approve","review","reject"] as const).map(decision =>
-        <button key={decision} type="button" className={button} disabled={busy || (decision==="approve" && eligibility!=="verified")}
-          onClick={()=>act(async()=>{await saveEdits(); await update({decision,decision_notes:notes,eligibility}); if (decision === "approve") onStageChange(3);})}>
-          {decision==="approve"?t("Approve GO","Approuver GO"):decision==="reject"?t("Reject NO-GO","Rejeter NO-GO"):t("Keep in review","Conserver REVIEW")}
-        </button>)}</div>}
+      <label className="block space-y-1 text-sm font-medium">
+        <span>{t("Decision notes", "Motif de la décision")}</span>
+        <textarea
+          className={field + " w-full"} rows={3} maxLength={4000} value={notes}
+          disabled={isLocked || busy} onChange={(e) => setNotes(e.target.value)}
+          aria-describedby={isLocked ? undefined : "approval-requirements"}
+          placeholder={t("Summarize why you can bid and cite the relevant DCE section.", "Expliquez pourquoi vous pouvez répondre et citez la section pertinente du DCE.")}
+        />
+      </label>
+      {!isLocked && (
+        <div className="space-y-2">
+          <div id="approval-requirements" className="space-y-1 text-sm text-slate-700">
+            <p>{t(
+              "Approving GO confirms that TRADISTER meets the mandatory eligibility requirements in the DCE.",
+              "En approuvant GO, vous confirmez que TRADISTER satisfait aux conditions d’éligibilité obligatoires du DCE."
+            )}</p>
+            {!hasDce && <p className="text-amber-900">{t("Upload the DCE in step 1 before approving GO.", "Ajoutez le DCE à l’étape 1 avant d’approuver GO.")}</p>}
+            {!approvalNotes && <p className="text-amber-900">{t("Enter decision notes to enable Approve GO.", "Indiquez le motif de la décision pour activer le bouton Approuver GO.")}</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(["approve", "review", "reject"] as const).map((decision) => (
+              <button
+                key={decision} type="button" className={button}
+                disabled={busy || (decision === "approve" && (!hasDce || !approvalNotes))}
+                onClick={() => act(async () => {
+                  await update({
+                    decision,
+                    decision_notes: approvalNotes,
+                    ...(decision === "approve" ? { eligibility: "verified" } : {}),
+                  });
+                  if (decision === "approve") onStageChange(3);
+                })}
+              >
+                {decision === "approve" ? t("Approve GO", "Approuver GO") : decision === "reject" ? t("Reject NO-GO", "Rejeter NO-GO") : t("Keep in review", "Conserver REVIEW")}
+              </button>
+            ))}
+          </div>
+          {busy && <p role="status" className="text-sm text-slate-600">{t("Working…", "Traitement en cours…")}</p>}
+        </div>
+      )}
+      {feedback.length > 0 && (
+        <ul role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+          {feedback.map((line, i) => <li key={i}>{line}</li>)}
+        </ul>
+      )}
       <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-xs">
-        <span>{t("Saved decision","Décision enregistrée")} · <strong>{flow.decision || "REVIEW"}</strong></span>
+        <span>{t("Saved decision", "Décision enregistrée")} · <strong>{savedDecision}</strong></span>
         <div className="flex gap-2">
           <button type="button" onClick={()=>onStageChange(1)} className="rounded border border-slate-300 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50">← {t("Back","Retour")}</button>
           {approved && <button type="button" onClick={()=>onStageChange(3)} className="rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800">{t("Next: Documents →","Suivant : Pièces →")}</button>}
