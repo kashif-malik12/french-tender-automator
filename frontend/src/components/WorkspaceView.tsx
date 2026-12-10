@@ -9,7 +9,7 @@ import {
   type TenderWorkspace,
 } from "@/lib/api";
 import { UI_TEXT, type Lang } from "@/lib/i18n";
-import { ComplianceChecklist } from "./ComplianceChecklist";
+import { ResponseDocuments } from "./ResponseDocuments";
 import { SectionEditor } from "./SectionEditor";
 import { ResponseWorkflow } from "./ResponseWorkflow";
 
@@ -320,17 +320,6 @@ export function WorkspaceView({
       setUploading(false);
       e.target.value = "";
     }
-  }
-
-  function handleToggleChecklist(itemId: string) {
-    if (!current || isCurrentLocked) return;
-    setDirty(true);
-    setCurrent({
-      ...current,
-      compliance_checklist: current.compliance_checklist.map((item) =>
-        item.id === itemId ? { ...item, checked: !item.checked } : item
-      ),
-    });
   }
 
   function handleChangeDraft(sectionId: string, nextDraft: string) {
@@ -865,12 +854,15 @@ export function WorkspaceView({
           )}
 
           {activeStage === 3 && (
-            <ComplianceChecklist
+            <ResponseDocuments
+              key={current.id}
               lang={lang}
-              checklist={(displayWorkspace || current).compliance_checklist}
-              flaggedFinancialLegal={(displayWorkspace || current).flagged_financial_legal}
+              workspace={current}
+              displayWorkspace={displayWorkspace || current}
               locked={isCurrentLocked}
-              onToggleItem={handleToggleChecklist}
+              onChange={handleWorkspaceChange}
+              onBack={() => setActiveStage(2)}
+              onContinue={() => setActiveStage(4)}
             />
           )}
 

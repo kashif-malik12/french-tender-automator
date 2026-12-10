@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiDownloadBlob, apiFetch, type KnowledgeDocument, type TenderWorkspace } from "@/lib/api";
+import { apiDownloadBlob, apiFetch, type TenderWorkspace } from "@/lib/api";
 import type { Lang } from "@/lib/i18n";
 
 const button = "rounded-lg bg-blue-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50";
@@ -22,10 +22,6 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   const approved = flow.decision === "approve";
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string[]>([]);
-  const [bibliography, setBibliography] = useState<KnowledgeDocument[]>([]);
-  const [requirement, setRequirement] = useState("");
-  const [knowledgeId, setKnowledgeId] = useState("");
-  const [generatedKind, setGeneratedKind] = useState<"technical" | "administrative">("technical");
   const [notes, setNotes] = useState(flow.decision_notes || "");
   const [draft, setDraft] = useState(flow.admin_draft || "");
   const [deadline, setDeadline] = useState(flow.approved_deadline?.slice(0, 16) || "");
@@ -36,8 +32,6 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
   const [portal, setPortal] = useState(flow.portal_url || "");
   const [receiptRef, setReceiptRef] = useState("");
   const [submittedAt, setSubmittedAt] = useState("");
-  const [newItem, setNewItem] = useState("");
-  const [newSource, setNewSource] = useState("");
   const [briefLoading, setBriefLoading] = useState(false);
   const path = `/workspaces/${workspace.id}/response`;
   const brief = flow.go_no_go_brief?.[lang];
@@ -109,17 +103,17 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function attach(kind: "response" | "receipt", file?: File) {
+  function attachReceipt(file: File) {
     return act(async () => {
       await saveEdits();
       const form = new FormData();
-      form.set("kind", kind);
-      form.set("requirement_id", requirement);
-      if (file) form.set("file", file);
-      else form.set("knowledge_id", knowledgeId);
+      form.set("kind", "receipt");
+      form.set("file", file);
       onChange(await apiFetch<TenderWorkspace>(path + "/documents", {method:"POST", body:form}));
     });
   }
+
+  if (activeStage === 3) return null;
 
   return <div className="space-y-4">
     {activeStage === 2 && <section className={panel} id="decision">
@@ -263,47 +257,6 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
       </div>
     </section>}
 
-    {activeStage === 3 && <section className={panel} id="documents">
-      <h3 className="font-semibold">{t("Required Documents","Pièces requises")}</h3>
-      <p className="text-sm text-slate-600">{t("Compare the checklist below to the official RC. Add omitted items and record the exact source. Obtain missing signed forms and certificates from the buyer’s portal or the issuing body, then upload them.","Comparez la liste ci-dessous au RC. Ajoutez les pièces manquantes et leur référence. Récupérez les formulaires et certificats sur le profil acheteur ou auprès de l’organisme émetteur, puis joignez-les.")}</p>
-      {!isLocked && <div className="flex flex-wrap gap-2">
-        <input className={field} value={newItem} onChange={e=>setNewItem(e.target.value)} placeholder={t("Required document","Pièce obligatoire")}/>
-        <input className={field} value={newSource} onChange={e=>setNewSource(e.target.value)} placeholder={t("File and section","Fichier et section")}/>
-        <button type="button" className={button} disabled={busy || !newItem.trim() || !newSource.trim()} onClick={()=>act(async()=>{
-          const item={id:crypto.randomUUID(),item:newItem.trim(),source:newSource.trim(),mandatory:true,checked:false,human_review_required:true};
-          const next=await apiFetch<TenderWorkspace>(`/workspaces/${workspace.id}`,{method:"PATCH",body:JSON.stringify({compliance_checklist:[...workspace.compliance_checklist,item],memoire_sections:workspace.memoire_sections})});
-          onChange(next);setNewItem("");setNewSource("");
-        })}>{t("Add requirement","Ajouter la pièce")}</button>
-        <button type="button" className={button} disabled={busy || !workspace.dce_files.length} onClick={()=>act(async()=>{await saveEdits(); const next = !flow.requirements_reviewed; await update({requirements_reviewed:next}); if (next) onStageChange(4);})}>
-          {flow.requirements_reviewed?t("Reopen requirements review","Rouvrir la revue"):t("Confirm complete requirements","Confirmer la liste officielle")}
-        </button>
-      </div>}
-      {requirement && !isLocked && <button type="button" className="text-sm text-blue-800 underline" disabled={busy} onClick={()=>act(async()=>{
-        const next=await apiFetch<TenderWorkspace>(`/workspaces/${workspace.id}`,{method:"PATCH",body:JSON.stringify({
-          compliance_checklist:workspace.compliance_checklist.map(item=>item.id===requirement?{...item,mandatory:!item.mandatory,checked:false}:item),
-          memoire_sections:workspace.memoire_sections
-        })});onChange(next);
-      })}>{t("Toggle selected item mandatory / optional","Basculer la pièce sélectionnée obligatoire / facultative")}</button>}
-      {approved && !isLocked && <div className="flex flex-wrap items-center gap-2">
-        <select className={field} value={requirement} onChange={e=>setRequirement(e.target.value)}>
-          <option value="">{t("Select requirement","Sélectionner une pièce")}</option>
-          {workspace.compliance_checklist.map(i=><option key={i.id} value={i.id}>{i.item}</option>)}
-        </select>
-        <label className="text-sm">{t("Upload official file","Joindre la pièce officielle")} <input type="file" disabled={busy || !requirement} onChange={e=>{const f=e.target.files?.[0];if(f) void attach("response",f);e.target.value="";}}/></label>
-        <button type="button" className={button} disabled={busy} onClick={()=>act(async()=>setBibliography(await apiFetch<KnowledgeDocument[]>("/knowledge-base")))}>{t("Load Knowledge Base","Charger la base documentaire")}</button>
-        {bibliography.length>0 && <><select className={field} value={knowledgeId} onChange={e=>setKnowledgeId(e.target.value)}><option value="">{t("Select company document","Choisir un document interne")}</option>{bibliography.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select>
-        <button type="button" className={button} disabled={busy || !knowledgeId || !requirement} onClick={()=>attach("response")}>{t("Attach selected document","Joindre le document")}</button></>}
-        <select className={field} value={generatedKind} onChange={e=>setGeneratedKind(e.target.value as "technical"|"administrative")}><option value="technical">{t("Technical draft","Mémoire technique")}</option><option value="administrative">{t("Administrative note","Note administrative")}</option></select>
-        <button type="button" className={button} disabled={busy || !requirement} onClick={()=>act(async()=>{await saveEdits();await update({generated_items:{...flow.generated_items,[requirement]:generatedKind}});})}>{t("Use generated document","Utiliser le document généré")}</button>
-      </div>}
-      <ul className="text-sm">{flow.documents?.filter(d=>d.kind==="response").map(d=><li key={d.id}>{d.filename} · {workspace.compliance_checklist.find(i=>i.id===d.requirement_id)?.item ?? t("Needs assignment","À réaffecter")} {!isLocked && <button type="button" className="text-rose-700 underline" disabled={busy} onClick={()=>act(async()=>onChange(await apiFetch<TenderWorkspace>(path+"/documents/"+d.id,{method:"DELETE"})))}>{t("Remove","Retirer")}</button>}</li>)}
-      {Object.entries(flow.generated_items ?? {}).map(([id,kind])=><li key={id}>{workspace.compliance_checklist.find(i=>i.id===id)?.item} · {kind === "technical"?t("Technical draft","Mémoire technique"):t("Administrative note","Note administrative")}</li>)}</ul>
-      <div className="flex justify-between border-t border-slate-100 pt-2 text-xs">
-        <button type="button" onClick={()=>onStageChange(2)} className="rounded border border-slate-300 px-3 py-1 font-semibold text-slate-700 hover:bg-slate-50">← {t("Back","Retour")}</button>
-        <button type="button" onClick={()=>onStageChange(4)} className="rounded bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800">{t("Next: Response →","Suivant : Réponse →")}</button>
-      </div>
-    </section>}
-
     {activeStage === 4 && <section className={panel} id="drafts">
       <h3 className="font-semibold">{t("Prepare Response","Préparer la réponse")}</h3>
       <button type="button" className={button} disabled={busy || isLocked || !approved} onClick={()=>act(async()=>{await saveEdits();const ws=await update({},"/generate","POST");setDraft(ws.response_workflow?.admin_draft || "");})}>
@@ -354,7 +307,7 @@ export function ResponseWorkflow({ workspace, lang, activeStage, locked = false,
         {flow.portal_url && <a className="text-blue-800 underline" href={flow.portal_url} target="_blank" rel="noreferrer">{t("Open official portal","Ouvrir le portail officiel")}</a>}
       </div>
       {!isLocked && <div className="flex flex-wrap items-center gap-2">
-        <label className="text-sm">{t("Portal receipt","Accusé de dépôt")} <input type="file" disabled={busy || !approved} onChange={e=>{const f=e.target.files?.[0];if(f)void attach("receipt",f);e.target.value="";}}/></label>
+        <label className="text-sm">{t("Portal receipt","Accusé de dépôt")} <input type="file" disabled={busy || !approved} onChange={e=>{const f=e.target.files?.[0];if(f)void attachReceipt(f);e.target.value="";}}/></label>
         {flow.documents?.filter(d=>d.kind==="receipt").map(d=><span className="text-sm" key={d.id}>{d.filename}</span>)}
         <input className={field} placeholder={t("Receipt reference","Référence de dépôt")} value={receiptRef} onChange={e=>setReceiptRef(e.target.value)}/>
         <label className="text-sm">{t("Submission time (UTC)","Dépôt (UTC)")} <input className={field} type="datetime-local" value={submittedAt} onChange={e=>setSubmittedAt(e.target.value)}/></label>
